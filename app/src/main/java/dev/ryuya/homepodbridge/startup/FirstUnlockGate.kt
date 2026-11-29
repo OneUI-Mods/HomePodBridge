@@ -22,18 +22,20 @@ internal class FirstUnlockGate {
         // Repeated lifecycle callbacks while locked must not add duplicate receivers.
         if (!waiting.compareAndSet(false, true)) return
         UnlockStartup(::unlocked) { check ->
+                // Keep the receiver on one context throughout Application attachment.
+                val receiverContext = host.createDeviceProtectedStorageContext()
                 val receiver =
                     object : BroadcastReceiver() {
                         override fun onReceive(context: Context, intent: Intent) {
                             if (intent.action == Intent.ACTION_USER_UNLOCKED) check()
                         }
                     }
-                host.registerReceiver(
+                receiverContext.registerReceiver(
                     receiver,
                     IntentFilter(Intent.ACTION_USER_UNLOCKED),
                     Context.RECEIVER_NOT_EXPORTED,
                 )
-                val removeListener: () -> Unit = { host.unregisterReceiver(receiver) }
+                val removeListener: () -> Unit = { receiverContext.unregisterReceiver(receiver) }
                 removeListener
             }
             .run {
