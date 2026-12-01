@@ -104,6 +104,8 @@ Java_dev_ryuya_homepodbridge_NativeSender_start(JNIEnv* env, jclass, jstring hos
                 engine->state.store(ok ? 2 : -1);
             };
             events.closed = [engine] {
+                // The sender also calls closed after reporting a failed startup.
+                if (engine->state.load() < 0) return;
                 __android_log_write(ANDROID_LOG_WARN, "HomePodBridge", "AirPlay connection closed by receiver");
                 engine->state.store(-2);
             };
