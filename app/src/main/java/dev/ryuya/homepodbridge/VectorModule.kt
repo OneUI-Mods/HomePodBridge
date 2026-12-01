@@ -42,12 +42,18 @@ class VectorModule : XposedModule() {
     private var recoveryState: Array<*>? = null
 
     override fun onModuleLoaded(param: ModuleLoadedParam) {
+        if (!RootConnector.supportedOnPlatform) {
+            detach()
+            return
+        }
         processName = param.processName
         Hooks.attach(this)
     }
 
     override fun onPackageReady(param: PackageReadyParam) {
-        if (param.packageName != SYSTEM_UI || processName != SYSTEM_UI || !param.isFirstPackage) return
+        if (!RootConnector.supportedOnPlatform || param.packageName != SYSTEM_UI ||
+            processName != SYSTEM_UI || !param.isFirstPackage
+        ) return
         val loader = param.classLoader
         val bootstrap = arrayOfNulls<HookCallback.Unhook>(1)
         bootstrap[0] = Reflect.findAndHookMethod(
@@ -101,6 +107,7 @@ class VectorModule : XposedModule() {
     }
 
     override fun onHotReloaded(param: HotReloadedParam) {
+        check(RootConnector.supportedOnPlatform)
         val state = requireNotNull(param.savedInstanceState as? Array<*>)
         val context = requireNotNull(state.getOrNull(0) as? Context)
         val loader = requireNotNull(state.getOrNull(1) as? ClassLoader)

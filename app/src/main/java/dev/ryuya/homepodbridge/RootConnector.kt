@@ -2,6 +2,7 @@ package dev.ryuya.homepodbridge
 
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.IBinder.DeathRecipient
@@ -17,6 +18,9 @@ import kotlin.jvm.JvmRecord
 import kotlin.jvm.JvmStatic
 
 object RootConnector {
+    internal val supportedOnPlatform: Boolean
+        get() = Build.VERSION.SDK_INT >= 37
+
     @JvmStatic
     @Throws(RemoteException::class)
     fun openExternal(lifetime: IBinder?, whole: Boolean, sourcePackage: String? = null): Boolean {
@@ -74,6 +78,7 @@ object RootConnector {
     @Throws(RemoteException::class)
     fun register(value: IBinder?) {
         requireNotNull(value) { "Missing system bridge" }
+        if (!supportedOnPlatform) return
         synchronized(registrationLock) {
             val previous = bridge
             if (previous === value) return
@@ -100,14 +105,14 @@ object RootConnector {
 
     @JvmStatic
     fun request(context: Context) {
-        if (!RootConnector.available())
+        if (supportedOnPlatform && !available())
             context.sendBroadcast(Intent(RootProtocol.REQUEST).setPackage("com.android.systemui"))
     }
 
     @JvmStatic
     fun available(): Boolean {
         val value = RootConnector.bridge
-        return value != null && value.isBinderAlive()
+        return supportedOnPlatform && value != null && value.isBinderAlive()
     }
 
     internal data class MediaSessionRead(

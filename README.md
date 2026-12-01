@@ -1,6 +1,6 @@
 # HomePod Bridge
 
-インストールにはAndroid 17（API 37）以降が必要です。
+インストールにはAndroid 15（API 35）以降が必要です。
 
 [日本語](README.md) · [English](README.en.md)
 
@@ -14,8 +14,9 @@ Apple Musicは変更・フックしません。HomePodをAndroidのメディア�
 
 ## 対応環境
 
-- Android 17、arm64またはx86_64
-- rootとVector。モジュールの対象はSystem UIだけです。
+- Android 15以降、arm64またはx86_64
+- Android 15・16では、Androidの許可画面を使う標準の音声共有に試験対応します。システムのメディア出力連携と専用音声経路はAndroid 17が対象です。
+- Android 17でシステム連携を使う場合はrootとVectorが必要です。対象はSystem UIです。
 - 同じローカルネットワーク上のHomePod／HomePod mini
 - HomePod側で同じネットワークからのAirPlay接続を許可していること
 
@@ -26,6 +27,10 @@ Galaxy S26 Ultra / Android 17 / One UI 9で、標準のメディア出力とAppl
 Apple Musicのキャスト一覧では、AndroidXに対応した出力先として表示します。音声はAirPlay 2でHomePodへ送ります。Apple Musicは変更・フックしません。他のアプリのCast一覧への対応はアプリ側の実装に依存します。
 
 ## 導入
+
+Android 15・16では、署名済みAPKをインストールし、HomePod Bridgeで「音声共有を開始」を押します。Androidの許可画面で承認してから、アプリ内でHomePodを選びます。接続直後はミュートです。
+
+### Android 17のシステム連携
 
 1. 署名済みrelease APKをインストールします。
 2. VectorでHomePod Bridgeを有効にし、対象にSystem UIを指定します。

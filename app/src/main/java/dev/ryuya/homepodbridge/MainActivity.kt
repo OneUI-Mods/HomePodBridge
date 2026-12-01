@@ -603,6 +603,10 @@ class MainActivity : AppCompatActivity(), BridgeState.Observer {
     }
 
     private fun requestSharing() {
+        if (!RootConnector.supportedOnPlatform) {
+            requestStandardSharing()
+            return
+        }
         if (
             Build.VERSION.SDK_INT >= 37 &&
                 (checkSelfPermission("android.permission.ACCESS_LOCAL_NETWORK") !=
@@ -724,8 +728,12 @@ class MainActivity : AppCompatActivity(), BridgeState.Observer {
         )
         share!!.setEnabled(!awaitingSystemBridge)
         systemStatus!!.setText(
-            if (awaitingSystemBridge) R.string.system_connecting
-            else if (RootConnector.available()) R.string.system_ready else R.string.system_missing,
+            when {
+                !RootConnector.supportedOnPlatform -> R.string.standard_sharing_older
+                awaitingSystemBridge -> R.string.system_connecting
+                RootConnector.available() -> R.string.system_ready
+                else -> R.string.system_missing
+            },
         )
         updateVolumeControls()
         updateSpeakers()
@@ -824,7 +832,7 @@ class MainActivity : AppCompatActivity(), BridgeState.Observer {
 
     private fun connectSpeaker(receiver: Receiver) {
         if (BridgeState.capture == null || awaitingSystemBridge) return
-        if (HomePodRoutes.available()) {
+        if (RootConnector.supportedOnPlatform && HomePodRoutes.available()) {
             HomePodRoutes.selectFromSystem(BridgeState.MUSIC, receiver.id)
         } else {
             BridgeState.capture!!.select(

@@ -75,6 +75,7 @@
     <string name="volume">音量 · %1$d%%</string>
     <string name="volume_unavailable">音量 · 操作できません</string>
     <string name="volume_unavailable_hint">スピーカーに接続すると音量を変更できます。</string>
+    <string name="standard_sharing_older">Android 15・16では、「音声共有を開始」から端末の許可画面へ進み、このアプリ内でHomePodを選びます。</string>
     <string name="system_ready">システムの音声出力と連携しています</string>
     <string name="system_connecting">システムの音声出力との接続を準備しています…</string>
     <string name="preparing_sharing">音声共有を準備中…</string>

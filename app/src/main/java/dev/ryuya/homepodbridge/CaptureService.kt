@@ -82,17 +82,15 @@ class CaptureService : Service() {
     }
 
     fun reconfigure() {
-        if (BridgeState.selected == null) return
-        if (HomePodRoutes.restartCurrent(selectedPackage)) return
-        val receiver = BridgeState.selected
-        if (HomePodRoutes.available())
-            HomePodRoutes.selectFromSystem(selectedPackage, receiver!!.id)
-        else
-            select(
-                receiver!!,
-                selectedPackage,
-                CaptureService.ConnectionCallback { success: Boolean -> },
-            )
+        val receiver = BridgeState.selected ?: return
+        if (RootConnector.supportedOnPlatform) {
+            if (HomePodRoutes.restartCurrent(selectedPackage)) return
+            if (HomePodRoutes.available()) {
+                HomePodRoutes.selectFromSystem(selectedPackage, receiver.id)
+                return
+            }
+        }
+        select(receiver, selectedPackage, CaptureService.ConnectionCallback { _ -> })
     }
 
     private val projectionCallback: Callback =

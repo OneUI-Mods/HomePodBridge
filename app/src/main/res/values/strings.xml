@@ -75,6 +75,7 @@
     <string name="volume">Volume · %1$d%%</string>
     <string name="volume_unavailable">Volume · Unavailable</string>
     <string name="volume_unavailable_hint">Connect a speaker to adjust its volume.</string>
+    <string name="standard_sharing_older">On Android 15 and 16, tap Start audio sharing, approve the Android prompt, and choose your HomePod in this app.</string>
     <string name="system_ready">System audio routing is ready</string>
     <string name="system_connecting">Preparing the system audio connection…</string>
     <string name="preparing_sharing">Preparing audio sharing…</string>
