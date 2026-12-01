@@ -38,6 +38,7 @@ class Discovery(context: Context, listener: Discovery.Listener) : AutoCloseable 
             override fun onStartDiscoveryFailed(type: String?, code: Int) {
                 main.post(
                     Runnable {
+                        if (!active) return@Runnable
                         close()
                         listener.failed()
                     },
@@ -51,7 +52,7 @@ class Discovery(context: Context, listener: Discovery.Listener) : AutoCloseable 
             }
 
             override fun onServiceLost(service: NsdServiceInfo) {
-                main.post(Runnable { remove(service.getServiceName()) })
+                main.post(Runnable { if (active) remove(service.getServiceName()) })
             }
         }
 
@@ -93,6 +94,7 @@ class Discovery(context: Context, listener: Discovery.Listener) : AutoCloseable 
                 override fun onServiceInfoCallbackUnregistered() {}
 
                 override fun onServiceLost() {
+                    if (!active) return
                     receivers.remove(key)
                     publish()
                 }
@@ -149,5 +151,22 @@ class Discovery(context: Context, listener: Discovery.Listener) : AutoCloseable 
         receivers.clear()
         if (multicast != null && multicast!!.isHeld()) multicast!!.release()
         publish()
+    }
+
+    companion object {
+        internal fun forBridge(context: Context): Discovery =
+            Discovery(
+                context,
+                object : Listener {
+                    override fun changed(receivers: MutableList<Receiver?>?) {
+                        BridgeState.receivers = receivers
+                        BridgeState.publish()
+                    }
+
+                    override fun failed() {
+                        BridgeState.status(R.string.scan_failed)
+                    }
+                },
+            )
     }
 }

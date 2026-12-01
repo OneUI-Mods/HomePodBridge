@@ -98,6 +98,7 @@ class MainActivity : AppCompatActivity(), BridgeState.Observer {
     private val sharingHandler: Handler = Handler(Looper.getMainLooper())
     private var sharingAttempt: Long = 0
     private var awaitingSystemBridge: Boolean = false
+    private var receiverDiscovery: Discovery? = null
     private var router: MediaRouter2? = null
     private val routes: RouteCallback = object : RouteCallback() {}
 
@@ -571,6 +572,8 @@ class MainActivity : AppCompatActivity(), BridgeState.Observer {
         awaitingSystemBridge = false
         sharingHandler.removeCallbacksAndMessages(null)
         BridgeState.remove(this)
+        receiverDiscovery?.close()
+        receiverDiscovery = null
         if (router != null) {
             router!!.unregisterRouteCallback(routes)
             router = null
@@ -587,6 +590,13 @@ class MainActivity : AppCompatActivity(), BridgeState.Observer {
             requestPermissions(arrayOf<String>("android.permission.ACCESS_LOCAL_NETWORK"), 3)
             return
         }
+        if (!RootConnector.supportedOnPlatform) {
+            showSearching()
+            val discovery =
+                receiverDiscovery ?: Discovery.forBridge(this).also { receiverDiscovery = it }
+            discovery.start()
+            return
+        }
         if (router == null) {
             router = MediaRouter2.getInstance(this)
             router!!.registerRouteCallback(
@@ -596,6 +606,10 @@ class MainActivity : AppCompatActivity(), BridgeState.Observer {
             )
         }
         HomePodRoutes.ensureDiscovery()
+        showSearching()
+    }
+
+    private fun showSearching() {
         if (BridgeState.receivers!!.isEmpty()) {
             BridgeState.status = R.string.searching
             changed()

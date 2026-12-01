@@ -33,6 +33,7 @@ class HomePodRoutes : MediaRoute2ProviderService(), BridgeState.Observer {
     }
 
     override fun onDiscoveryPreferenceChanged(preference: RouteDiscoveryPreference) {
+        if (!RootConnector.supportedOnPlatform) return
         var added: Boolean = false
         for (feature in preference.getPreferredFeatures()) {
             if (
@@ -46,27 +47,11 @@ class HomePodRoutes : MediaRoute2ProviderService(), BridgeState.Observer {
             if (discovery != null && BridgeState.capture == null) discovery!!.close()
             return
         }
-        if (discovery == null) {
-            discovery =
-                Discovery(
-                    this,
-                    object : Discovery.Listener {
-                        override fun changed(receivers: MutableList<Receiver?>?) {
-                            BridgeState.receivers = receivers
-                            BridgeState.publish()
-                        }
-
-                        override fun failed() {
-                            BridgeState.status(R.string.scan_failed)
-                        }
-                    },
-                )
-        }
+        if (discovery == null) discovery = Discovery.forBridge(this)
         discovery!!.start()
     }
 
     override fun changed() {
-        // Discovery also feeds the in-app speaker list on Android 15 and 16.
         if (destroyed || !RootConnector.supportedOnPlatform) return
         val routes = ArrayList<MediaRoute2Info?>()
         lastIds.clear()
