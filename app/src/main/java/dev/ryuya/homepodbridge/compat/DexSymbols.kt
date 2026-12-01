@@ -1,5 +1,6 @@
 package dev.ryuya.homepodbridge.compat
 
+import dev.ryuya.homepodbridge.BuildConfig
 import android.content.Context
 import android.database.ContentObserver
 import android.net.Uri
@@ -66,24 +67,19 @@ object DexSymbols {
     }
 
     /** Unknown host versions wait for proof without blocking the application's main thread. */
-    fun whenPrepared(context: Context, action: () -> Unit) {
+    fun whenPrepared(context: Context, requireProof: Boolean = false, action: () -> Unit) {
         configure(context)
         if (context.packageName !in DexKitConfig.HOSTS) {
             action()
             return
         }
         synchronized(waiting) {
-            if (!prepared && !reviewedHost) {
+            if (!prepared && (requireProof || !reviewedHost)) {
                 waiting += action
                 return
             }
         }
         action()
-    }
-
-    fun canInstallNow(context: Context): Boolean {
-        configure(context)
-        return prepared || reviewedHost
     }
 
     /**
@@ -128,7 +124,9 @@ object DexSymbols {
             try {
                 val result =
                     context.contentResolver.call(uri, "bindings", context.packageName, null)
-                if (result?.getBoolean("ready") != true) false
+                if (result?.getInt("moduleVersion") != BuildConfig.VERSION_CODE ||
+                    !result.getBoolean("ready")
+                ) false
                 else {
                     val bytes = result.getByteArray("snapshot") ?: return false
                     val raw = GenerationStore.decode(bytes).bindings

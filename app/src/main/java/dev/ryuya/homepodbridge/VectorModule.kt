@@ -110,23 +110,26 @@ class VectorModule : XposedModule() {
         check(RootConnector.supportedOnPlatform)
         val state = requireNotNull(param.savedInstanceState as? Array<*>)
         val context = requireNotNull(state.getOrNull(0) as? Context)
-        val loader = requireNotNull(state.getOrNull(1) as? ClassLoader)
         check(context.packageName == SYSTEM_UI && param.processName == SYSTEM_UI)
         onModuleLoaded(param)
-        recoveryState = state
-        val bridge = SystemAudioBridge(context, moduleApplicationInfo.sourceDir)
         check(MainThreadReload.run(main) {
-            check(DexSymbols.canInstallNow(context)) { "Volume UI discovery is still preparing" }
-            installRouteHooks(loader)
-            SystemVolumeUi.install(loader)
-            volumePrepared = true
-            SystemRouteTransfer.context = context
+            recoveryState = state
             param.oldHookHandles.forEach { it.unhook() }
-            startRegistration(context, loader, bridge) {
-                Hooks.log("ONEUI_MODS_HOT_RELOAD package=${BuildConfig.APPLICATION_ID} " +
-                    "version=${BuildConfig.VERSION_CODE} pid=${Process.myPid()}")
+            DexSymbols.whenPrepared(context, requireProof = true) {
+                if (recoveryState !== state) return@whenPrepared
+                runCatching {
+                    val loader = context.classLoader
+                    installRouteHooks(loader)
+                    SystemVolumeUi.install(loader)
+                    volumePrepared = true
+                    SystemRouteTransfer.context = context
+                    startRegistration(context, loader, SystemAudioBridge(context, moduleApplicationInfo.sourceDir)) {
+                        Hooks.log("ONEUI_MODS_HOT_RELOAD package=${BuildConfig.APPLICATION_ID} " +
+                            "version=${BuildConfig.VERSION_CODE} pid=${Process.myPid()}")
+                    }
+                    recoveryState = null
+                }.onFailure { error -> Hooks.log(error) }
             }
-            recoveryState = null
             true
         }) { "SystemUI main thread was unavailable" }
     }

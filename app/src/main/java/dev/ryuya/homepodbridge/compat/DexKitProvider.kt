@@ -1,5 +1,6 @@
 package dev.ryuya.homepodbridge.compat
 
+import dev.ryuya.homepodbridge.BuildConfig
 import android.content.*
 import android.database.Cursor
 import android.net.Uri
@@ -153,6 +154,7 @@ class DexKitProvider : ContentProvider() {
             for ((key, value) in data) merged["$pkg|$key"] = value
         }
         return Bundle().apply {
+            putInt("moduleVersion", BuildConfig.VERSION_CODE)
             putBoolean("ready", ready)
             if (ready) {
                 val bytes = GenerationStore.encode(GenerationStore.Result("ready", merged))
