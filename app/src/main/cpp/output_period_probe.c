@@ -80,7 +80,7 @@ static void output_period(int io,jlong v[20]) {
 }
 #ifndef HP_OUTPUT_PERIOD_CLI
 JNIEXPORT jlongArray JNICALL
-Java_dev_ryuya_homepodbridge_halprobe_OutputPeriodProbe_probe(JNIEnv* env,jclass type,jint io) {
+Java_net_ryuya_1dev_homepodbridge_halprobe_OutputPeriodProbe_probe(JNIEnv* env,jclass type,jint io) {
     (void)type;jlong v[20];output_period(io,v);
     jlongArray result=(*env)->NewLongArray(env,20);
     if(result) (*env)->SetLongArrayRegion(env,result,0,20,v);

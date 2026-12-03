@@ -18,8 +18,8 @@ class ProviderProbe : Instrumentation() {
     override fun onStart() {
         val camera = targetContext.packageName == "com.sec.android.app.camera"
         val uri =
-            if (camera) "content://dev.ryuya.galaxycamera.config"
-            else "content://dev.ryuya.oneuihometweaks.config"
+            if (camera) "content://net.ryuya_dev.galaxycamera.config"
+            else "content://net.ryuya_dev.oneuihometweaks.config"
         val method = if (camera) "zoom_curves_publish" else "grid_result"
         try {
             targetContext.contentResolver.call(Uri.parse(uri), method, null, null)

@@ -107,7 +107,7 @@ static int thaw(task* tasks,size_t count) {
     return detached;
 }
 
-JNIEXPORT jstring JNICALL Java_dev_ryuya_homepodbridge_HalRootProbe_freezeCheck(
+JNIEXPORT jstring JNICALL Java_net_ryuya_1dev_homepodbridge_HalRootProbe_freezeCheck(
     JNIEnv* env,jclass type,jint pid,jlong module,jlong mono,jstring registration,jint operation) {
     (void)type;
     int from=0,to=0,window=0,valid=operation>=0 && operation<=16;

@@ -37,12 +37,12 @@ def defined_classes(data):
 
 def check(apk):
     badging = subprocess.check_output([str(tool("aapt2")), "dump", "badging", str(apk)], text=True, encoding="utf-8")
-    assert "package: name='dev.ryuya.homepodbridge'" in badging
+    assert "package: name='net.ryuya_dev.homepodbridge'" in badging
     assert "application-debuggable" not in badging
     assert "application-testOnly" not in badging
     with zipfile.ZipFile(apk) as archive:
         xposed = "META-INF/xposed/"
-        assert archive.read(xposed + "java_init.list").strip() == b"dev.ryuya.homepodbridge.VectorModule"
+        assert archive.read(xposed + "java_init.list").strip() == b"net.ryuya_dev.homepodbridge.VectorModule"
         assert archive.read(xposed + "scope.list").strip() == b"com.android.systemui"
         properties = dict(line.split("=", 1) for line in archive.read(xposed + "module.prop").decode().splitlines())
         assert properties["targetApiVersion"] == "102" and properties["autoHotReload"] == "true"

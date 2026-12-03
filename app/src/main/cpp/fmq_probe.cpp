@@ -12,7 +12,7 @@
 
 // This entry point only maps/inspects counters. It never changes shared memory.
 extern "C" JNIEXPORT jlongArray JNICALL
-Java_dev_ryuya_homepodbridge_halprobe_HalQueueMapping_inspect(
+Java_net_ryuya_1dev_homepodbridge_halprobe_HalQueueMapping_inspect(
     JNIEnv* env, jclass, jintArray fd_array, jlongArray grants_array, jint quantum, jint flags) {
     static_assert(std::atomic<uint64_t>::is_always_lock_free);
     jsize fds=env->GetArrayLength(fd_array), fields=env->GetArrayLength(grants_array);
@@ -59,7 +59,7 @@ static bool hp_attach_status_queue(JNIEnv* env,jintArray fd_array,jlongArray gra
 }
 
 extern "C" JNIEXPORT jlongArray JNICALL
-Java_dev_ryuya_homepodbridge_halprobe_HalQueueMapping_queryStandby(
+Java_net_ryuya_1dev_homepodbridge_halprobe_HalQueueMapping_queryStandby(
     JNIEnv* env,jclass,jintArray command_fds,jlongArray command_grants,
     jintArray reply_fds,jlongArray reply_grants) {
     hp_mapped_queue command,reply;
@@ -75,7 +75,7 @@ Java_dev_ryuya_homepodbridge_halprobe_HalQueueMapping_queryStandby(
 
 // Deliberately end only this isolated worker after one non-audio status dispatch.
 extern "C" JNIEXPORT jboolean JNICALL
-Java_dev_ryuya_homepodbridge_halprobe_HalQueueMapping_exitAfterStatus(
+Java_net_ryuya_1dev_homepodbridge_halprobe_HalQueueMapping_exitAfterStatus(
     JNIEnv* env,jclass,jintArray command_fds,jlongArray command_grants,
     jintArray reply_fds,jlongArray reply_grants) {
     hp_mapped_queue command,reply;
@@ -86,7 +86,7 @@ Java_dev_ryuya_homepodbridge_halprobe_HalQueueMapping_exitAfterStatus(
 }
 
 extern "C" JNIEXPORT jlongArray JNICALL
-Java_dev_ryuya_homepodbridge_halprobe_HalQueueMapping_zeroTransfer(
+Java_net_ryuya_1dev_homepodbridge_halprobe_HalQueueMapping_zeroTransfer(
     JNIEnv* env,jclass,jobjectArray fds,jobjectArray grants,jint frames,jboolean exit_after_input,jboolean output_only) {
     if(env->GetArrayLength(fds)!=6 || env->GetArrayLength(grants)!=6) return nullptr;
     std::array<hp_mapped_queue,6> queues{};
@@ -110,7 +110,7 @@ Java_dev_ryuya_homepodbridge_halprobe_HalQueueMapping_zeroTransfer(
 
 // Read only the self-UID policy's dedicated virtual input. No output commands or caller PCM.
 extern "C" JNIEXPORT jlongArray JNICALL
-Java_dev_ryuya_homepodbridge_halprobe_HalQueueMapping_policyInputRead(
+Java_net_ryuya_1dev_homepodbridge_halprobe_HalQueueMapping_policyInputRead(
     JNIEnv* env,jclass,jobjectArray fds,jobjectArray grants,jboolean forward_zero,jboolean live_capture,jboolean sanitize,jint burst_frames,jboolean event_wait,jint direct_output,jint owner_control) {
     const bool live=live_capture==JNI_TRUE;
     const int frames=int(burst_frames);

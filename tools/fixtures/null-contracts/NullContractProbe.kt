@@ -30,7 +30,7 @@ object NullContractProbe {
         val bridge = PathClassLoader(args[1], NullContractProbe::class.java.classLoader)
         val before = args.getOrNull(2) == "before"
         val provider =
-            Class.forName("dev.ryuya.oneuihometweaks.ConfigProvider", true, home)
+            Class.forName("net.ryuya_dev.oneuihometweaks.ConfigProvider", true, home)
                 .getConstructor()
                 .newInstance() as ContentProvider
         ContentProvider::class
@@ -58,8 +58,8 @@ object NullContractProbe {
         check(noBundle is IllegalStateException && noBundle.cause is java.io.IOException)
         println("PASS absent journal bundle still reaches bounded input validation")
 
-        val timing = Class.forName("dev.ryuya.homepodbridge.halprobe.PhoneTiming", true, bridge)
-        val input = Class.forName("dev.ryuya.homepodbridge.RootHalInput", true, bridge)
+        val timing = Class.forName("net.ryuya_dev.homepodbridge.halprobe.PhoneTiming", true, bridge)
+        val input = Class.forName("net.ryuya_dev.homepodbridge.RootHalInput", true, bridge)
         val constructor =
             input.getConstructor(
                 Context::class.java,
@@ -95,14 +95,14 @@ object NullContractProbe {
         println("PASS explicit timing still follows the same safe startup guard")
         if (args.getOrNull(2) != "device") {
             val state =
-                Class.forName("dev.ryuya.homepodbridge.halprobe.ReadOnlyHalState", true, bridge)
+                Class.forName("net.ryuya_dev.homepodbridge.halprobe.ReadOnlyHalState", true, bridge)
             val absent = failure { state.getConstructor().newInstance() }
             check(if (before) absent is NullPointerException else absent is SecurityException) {
                 absent
             }
             println("PASS absent vendor HAL: ${absent.javaClass.simpleName}")
         }
-        val connector = Class.forName("dev.ryuya.homepodbridge.RootConnector", true, bridge)
+        val connector = Class.forName("net.ryuya_dev.homepodbridge.RootConnector", true, bridge)
         val missing = failure {
             connector.getMethod("register", android.os.IBinder::class.java).invoke(null, null)
         }
@@ -112,7 +112,7 @@ object NullContractProbe {
         // A detached provider fixture, not an IPC request or an installed host process. Give only
         // this thread the expected incoming Binder identity, restoring it before leaving the test.
         val systemProvider =
-            Class.forName("dev.ryuya.homepodbridge.SystemBridgeProvider", true, bridge)
+            Class.forName("net.ryuya_dev.homepodbridge.SystemBridgeProvider", true, bridge)
                 .getConstructor()
                 .newInstance() as ContentProvider
         ContentProvider::class
