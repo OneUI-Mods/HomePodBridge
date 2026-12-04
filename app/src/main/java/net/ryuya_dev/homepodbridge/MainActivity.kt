@@ -182,7 +182,7 @@ class MainActivity : AppCompatActivity(), BridgeState.Observer {
         )
         val title = label(getString(R.string.intro), 30)
         title.setTypeface(null, Typeface.BOLD)
-        title.setPadding(dp(24), dp(16), dp(24), dp(8))
+        title.setPadding(dp(24), dp(24), dp(24), dp(12))
         root.addView(title)
         tabs = TabLayout(this)
         tabs!!.setTabMode(TabLayout.MODE_FIXED)
@@ -1192,7 +1192,8 @@ class MainActivity : AppCompatActivity(), BridgeState.Observer {
             else com.google.android.material.R.style.TextAppearance_Material3_BodyMedium,
         )
         text.setTextColor(textColor)
-        text.setPadding(0, dp(12), 0, dp(12))
+        if (size >= 18) text.setPadding(0, dp(16), 0, dp(8))
+        else text.setPadding(0, dp(8), 0, dp(8))
         text.setLineSpacing(dp(3).toFloat(), 1f)
         return text
     }
@@ -1211,6 +1212,8 @@ class MainActivity : AppCompatActivity(), BridgeState.Observer {
                 31,
             ),
         )
+        button.setMinHeight(dp(52))
+        button.setCornerRadius(dp(16))
         button.setPadding(dp(20), dp(12), dp(20), dp(12))
         val layout = LayoutParams(-1, -2)
         layout.setMargins(0, dp(6), 0, dp(6))
@@ -1231,9 +1234,9 @@ class MainActivity : AppCompatActivity(), BridgeState.Observer {
         card.setCardBackgroundColor(cardColor)
         card.setStrokeWidth(0)
         card.setRadius(dp(24).toFloat())
-        card.setContentPadding(dp(20), dp(8), dp(20), dp(8))
+        card.setContentPadding(dp(20), dp(12), dp(20), dp(12))
         val layout = LayoutParams(-1, -2)
-        layout.setMargins(0, dp(8), 0, dp(8))
+        layout.setMargins(0, dp(6), 0, dp(10))
         card.setLayoutParams(layout)
         card.addView(content)
         return card
