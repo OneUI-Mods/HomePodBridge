@@ -1262,26 +1262,7 @@ class MainActivity : AppCompatActivity(), BridgeState.Observer {
         return card
     }
 
-    private fun licenses() {
-        try {
-            getAssets().open("licenses.txt").use { input ->
-                val text = label(String(input.readAllBytes(), StandardCharsets.UTF_8), 15).apply {
-                    setTextIsSelectable(true)
-                    setLineSpacing(dp(4).toFloat(), 1f)
-                }
-                text.setPadding(dp(20), dp(12), dp(20), dp(12))
-                val scroll = ScrollView(this)
-                scroll.addView(text)
-                MaterialAlertDialogBuilder(this)
-                    .setTitle(R.string.licenses)
-                    .setView(scroll)
-                    .setPositiveButton(android.R.string.ok, null)
-                    .show()
-            }
-        } catch (e: IOException) {
-            toast(R.string.licenses)
-        }
-    }
+    private fun licenses() = LicenseDocuments.show(this)
 
     private fun exactVolume() {
         if (!BridgeState.connected) return
