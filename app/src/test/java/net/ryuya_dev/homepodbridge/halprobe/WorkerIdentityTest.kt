@@ -128,7 +128,7 @@ class WorkerIdentityTest {
         const val ROOT: String = "Name:\tapp_process\nUid:\t0\t0\t0\t0\n"
         @JvmField
         val COMMAND: String =
-            ("app_process\u0000/system/bin\u0000dev.ryuya.homepodbridge.halprobe.HalQueueMapping\u0000hpb-map-" +
+            ("app_process\u0000/system/bin\u0000net.ryuya_dev.homepodbridge.halprobe.HalQueueMapping\u0000hpb-map-" +
                 WorkerIdentityTest.NONCE +
                 "\u0000" +
                 WorkerIdentityTest.NONCE +
