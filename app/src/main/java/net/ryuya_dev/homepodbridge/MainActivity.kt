@@ -460,7 +460,22 @@ class MainActivity : AppCompatActivity(), BridgeState.Observer {
         val content = LinearLayout(this)
         content.setOrientation(LinearLayout.VERTICAL)
         content.setPadding(dp(24), dp(8), dp(24), dp(24))
-        scroll.addView(content)
+        scroll.addView(
+            content,
+            android.widget.FrameLayout.LayoutParams(
+                -1, -2, android.view.Gravity.TOP or android.view.Gravity.CENTER_HORIZONTAL,
+            ),
+        )
+        val maximumWidth = dp(640)
+        scroll.addOnLayoutChangeListener { view, left, _, right, _, _, _, _, _ ->
+            val available = right - left - view.paddingLeft - view.paddingRight
+            val width = if (available > maximumWidth) maximumWidth else -1
+            val params = content.layoutParams
+            if (params.width != width) {
+                params.width = width
+                content.requestLayout()
+            }
+        }
         parent.addView(scroll, LayoutParams(-1, -1))
         return content
     }
@@ -1233,10 +1248,11 @@ class MainActivity : AppCompatActivity(), BridgeState.Observer {
         val card = MaterialCardView(this)
         card.setCardBackgroundColor(cardColor)
         card.setStrokeWidth(0)
+        card.setCardElevation(0f)
         card.setRadius(dp(24).toFloat())
         card.setContentPadding(dp(20), dp(12), dp(20), dp(12))
         val layout = LayoutParams(-1, -2)
-        layout.setMargins(0, dp(6), 0, dp(10))
+        layout.setMargins(0, dp(4), 0, dp(12))
         card.setLayoutParams(layout)
         card.addView(content)
         return card
