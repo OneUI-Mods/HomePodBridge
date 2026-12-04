@@ -685,6 +685,10 @@ class MainActivity : AppCompatActivity(), BridgeState.Observer {
             )
             .setNegativeButton(android.R.string.cancel, null)
             .show()
+            .findViewById<android.widget.TextView>(android.R.id.message)
+            ?.apply {
+                setLineSpacing(4 * resources.displayMetrics.density, 1f)
+            }
     }
 
     private fun requestStandardSharing() {
