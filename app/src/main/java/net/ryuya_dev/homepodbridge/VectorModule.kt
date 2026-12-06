@@ -51,9 +51,14 @@ class VectorModule : XposedModule() {
     }
 
     override fun onPackageReady(param: PackageReadyParam) {
+        if (!param.isFirstPackage) return
         if (!RootConnector.supportedOnPlatform || param.packageName != SYSTEM_UI ||
-            processName != SYSTEM_UI || !param.isFirstPackage
-        ) return
+            processName != SYSTEM_UI
+        ) {
+            // 対象外の補助プロセス（:screenshot等）はデタッチし、ホットリロード拒否によるDEXリークを防ぐ。
+            detach()
+            return
+        }
         val loader = param.classLoader
         val bootstrap = arrayOfNulls<HookCallback.Unhook>(1)
         bootstrap[0] = Reflect.findAndHookMethod(
