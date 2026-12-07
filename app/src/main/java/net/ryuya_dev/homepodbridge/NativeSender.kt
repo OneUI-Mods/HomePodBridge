@@ -23,6 +23,7 @@ object NativeSender {
         receiverMaximumMs: Int,
         packetFrames: Int,
         compressedAudio: Boolean,
+        preferRawPcm: Boolean,
         adaptiveBuffer: Boolean,
         networkPriority: Boolean,
         awaitCapture: Boolean,

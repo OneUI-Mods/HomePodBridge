@@ -51,6 +51,7 @@
     <string name="mode_description">Selected app shares the app chosen in media output. Whole device shares playback and notification sounds across apps. Microphone and call audio are excluded. Changing modes reconnects at 0% volume.</string>
     <string name="buffer_settings">Latency and buffers</string>
     <string name="low_latency_mode">Low latency mode</string>
+    <string name="ultra_low_latency_mode">Ultra-low latency (extreme)</string>
     <string name="tab_connection">Connect</string>
     <string name="tab_audio">Audio</string>
     <string name="tab_tuning">Tune</string>
@@ -164,15 +165,18 @@
     <string name="profile_choose">Choose playback profile</string>
     <string name="profile_balanced">Standard</string>
     <string name="profile_manual">Fully manual</string>
-    <string name="profiles_description">Choose one profile. Low latency uses the dedicated phone path; High quality prioritizes playback stability. All numeric overrides are grouped under Fully manual.</string>
+    <string name="profiles_description">Choose one profile. Low latency uses the dedicated path with 88-frame packets and 50 ms target; Ultra-low latency pushes every knob to the limit (44-frame 1 ms native PCM, 0 ms min wait, 44 ms target, 1.09 ms mixer, Wi-Fi priority). High quality prioritizes stability; Fully manual exposes all numeric overrides.</string>
+    <string name="transfer_format_choose">Choose transfer format</string>
+    <string name="transfer_format_description">Low-latency native PCM (ct=1) bypasses HomePod\'s ALAC decoder and falls back to ALAC on unsupported receivers. Standard ALAC uses the classic uncompressed AirPlay 2 path; Lossless ALAC compresses bandwidth. Changes reconnect at 0% volume.</string>
     <string name="manual_settings">Manual settings</string>
     <string name="manual_description">Specify each configurable value here. Applying switches to Fully manual and reconnects once. Presets do not override manual numbers, and automatic buffer adjustment is disabled in manual mode.</string>
     <string name="manual_backend">Capture: %1$s</string>
     <string name="manual_backend_standard">Standard</string>
     <string name="manual_backend_dedicated">Dedicated (root)</string>
     <string name="manual_encoding">Transfer format: %1$s</string>
-    <string name="manual_encoding_pcm">Uncompressed PCM</string>
-    <string name="manual_encoding_alac">Lossless ALAC</string>
+    <string name="manual_encoding_pcm">Low-latency native PCM</string>
+    <string name="manual_encoding_alac_uncompressed">Standard ALAC (uncompressed)</string>
+    <string name="manual_encoding_alac">Lossless ALAC (compressed)</string>
     <string name="manual_send_buffer">Before-send buffer (ms)</string>
     <string name="manual_capture_block">Standard capture read unit (ms)</string>
     <string name="manual_period">Phone mixer period (ms)</string>
@@ -186,7 +190,7 @@
     <string name="manual_standard_buffer_help">0: off; 928 or 1856: supported targets.</string>
     <string name="manual_packet">Frames per packet</string>
     <string name="manual_packet_help">44 (1.00 ms), 88 (2.00 ms), or 352 (7.98 ms). Standard/fallback capture uses 352. Smaller packets increase network and CPU load; receiver support varies.</string>
-    <string name="manual_receiver">Receiver timing is independent of phone buffering. All three values: 10–2000 ms.</string>
+    <string name="manual_receiver">Receiver timing is independent of phone buffering. Minimum wait: 0–2000 ms (0 ms recommended to avoid double-counting); maximum wait and presentation offset: 10–2000 ms.</string>
     <string name="manual_integer_range">Range: %1$d–%2$d</string>
     <string name="manual_invalid">Enter a valid value within the displayed range.</string>
     <string name="capture_backend_period">Dedicated capture active · mixer period %1$.2f ms</string>

@@ -141,4 +141,80 @@ class StreamSettingsTest {
         assertTrue(tuned.compressedAudio())
         assertEquals(20, tuned.effectiveLatencyMs())
     }
+
+    @Test
+    fun ultraLowLatencyPresetMinimizesEveryLatencyParameter() {
+        val base = StreamSettings(true, 150, 10, 1500)
+        val ultra = base.preset(4)
+        assertEquals(4, ultra.profile())
+        assertTrue(ultra.ultraLowLatency())
+        assertFalse(ultra.lowLatency())
+        assertFalse(ultra.highQuality())
+        assertFalse(ultra.manualMode())
+        assertTrue(ultra.isLowLatencyTarget())
+        assertTrue(ultra.effectiveDedicatedCapture())
+        assertTrue(ultra.effectiveShortMixerPeriod())
+        assertTrue(ultra.effectiveShortAudioPackets())
+        assertEquals(44, ultra.requestedPacketFrames())
+        assertEquals(44, ultra.packetFramesForBackend(true))
+        assertEquals(352, ultra.packetFramesForBackend(false))
+        assertEquals(0, ultra.effectiveBufferMs())
+        assertFalse(ultra.effectiveAdaptiveBuffer())
+        assertEquals(2, ultra.effectiveBlockMs())
+        assertTrue(ultra.effectiveDeviceBuffer())
+        assertEquals(928, ultra.deviceBufferFrames())
+        assertEquals(0, ultra.requestedReceiverMinimumMs())
+        assertEquals(44, ultra.requestedReceiverMaximumMs())
+        assertEquals(44, ultra.requestedPresentationMs())
+        assertTrue(ultra.effectiveNativePcm())
+        assertFalse(ultra.compressedAudio())
+        assertEquals(0, ultra.transferFormat())
+        assertEquals(1, ultra.effectivePhoneTiming().periodMs)
+        assertEquals(64, ultra.effectivePhoneTiming().reserveFrames)
+
+        // マニュアル化しても超低遅延の数値が引き継がれる
+        val manual = ultra.asManual()
+        assertEquals(3, manual.profile())
+        assertFalse(manual.ultraLowLatency())
+        assertEquals(44, manual.requestedPacketFrames())
+        assertEquals(0, manual.requestedReceiverMinimumMs())
+        assertEquals(44, manual.requestedPresentationMs())
+        assertTrue(manual.effectiveNativePcm())
+    }
+
+    @Test
+    fun transferFormatSwitchesCleanlyBetweenNativePcmStandardAlacAndCompressedAlac() {
+        val base = StreamSettings(true, 0, 2, 50).preset(1)
+        // 既定は低遅延ネイティブPCM (0)
+        assertEquals(0, base.transferFormat())
+        assertTrue(base.effectiveNativePcm())
+        assertFalse(base.compressedAudio())
+
+        // 通常ALAC（非圧縮）(1) へ切替：プロファイルは維持される
+        val standardAlac = base.withTransferFormat(1)
+        assertEquals(1, standardAlac.profile())
+        assertEquals(1, standardAlac.transferFormat())
+        assertFalse(standardAlac.effectiveNativePcm())
+        assertFalse(standardAlac.compressedAudio())
+        assertFalse(standardAlac.nativePcm())
+
+        // 可逆圧縮ALAC (2) へ切替
+        val compressed = standardAlac.withTransferFormat(2)
+        assertEquals(1, compressed.profile())
+        assertEquals(2, compressed.transferFormat())
+        assertFalse(compressed.effectiveNativePcm())
+        assertTrue(compressed.compressedAudio())
+
+        // 低遅延ネイティブPCM (0) へ戻す
+        val backToPcm = compressed.withTransferFormat(0)
+        assertEquals(0, backToPcm.transferFormat())
+        assertTrue(backToPcm.effectiveNativePcm())
+        assertFalse(backToPcm.compressedAudio())
+
+        // 超低遅延モードからも通常ALACへ切り替え可能
+        val ultraAlac = base.preset(4).withTransferFormat(1)
+        assertEquals(4, ultraAlac.profile())
+        assertTrue(ultraAlac.ultraLowLatency())
+        assertFalse(ultraAlac.effectiveNativePcm())
+    }
 }

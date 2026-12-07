@@ -7,9 +7,14 @@ import org.junit.Test
 class ShortPacketSettingsTest {
     @Test
     fun defaultAndFallbackPreserveTheNormalPacketSize() {
-        val settings = StreamSettings(true, 0, 2, 50, true).withDedicatedCapture(true)
-        assertEquals(352, settings.requestedPacketFrames())
-        val shortPackets = settings.withShortAudioPackets(true)
+        // 低遅延プリセット + 専用HAL時は既定で88フレーム(2ms)パケットを使い、非専用経路は352へフォールバックする
+        val lowPreset = StreamSettings(true, 0, 2, 50, true).withDedicatedCapture(true)
+        assertEquals(88, lowPreset.requestedPacketFrames())
+        assertEquals(352, lowPreset.packetFramesForBackend(false))
+        // マニュアルモードでは shortAudioPackets が明示指定されない限り 352 フレームを維持する
+        val manual = StreamSettings(true, 0, 2, 50, false).withManualMode(true).withDedicatedCapture(true)
+        assertEquals(352, manual.requestedPacketFrames())
+        val shortPackets = manual.withShortAudioPackets(true)
         assertEquals(88, shortPackets.packetFramesForBackend(true))
         assertEquals(352, shortPackets.packetFramesForBackend(false))
         assertEquals(352, shortPackets.withDedicatedCapture(false).requestedPacketFrames())
@@ -61,7 +66,8 @@ class ShortPacketSettingsTest {
         assertEquals(44, settings.requestedPacketFrames())
         assertEquals(44, settings.asManual().requestedPacketFrames())
         assertEquals(352, settings.packetFramesForBackend(false))
-        assertEquals(352, settings.preset(1).requestedPacketFrames())
+        // 低遅延プリセットへ切り替えると既定の88フレームへ正規化される
+        assertEquals(88, settings.preset(1).requestedPacketFrames())
         assertEquals(352, settings.withProfile(2).requestedPacketFrames())
         assertThrows(IllegalArgumentException::class.java, { settings.withShortPacketFrames(43) })
     }

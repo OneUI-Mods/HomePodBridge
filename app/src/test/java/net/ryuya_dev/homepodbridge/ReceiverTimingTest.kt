@@ -8,11 +8,12 @@ class ReceiverTimingTest {
     fun existingProfilesKeepTheirLinkedTargets() {
         val low = StreamSettings(true, 0, 2, 40, true)
         assertEquals(50, low.requestedPresentationMs())
-        assertEquals(50, low.requestedReceiverMinimumMs())
+        // 連動モードでは AirPlayReceiver の latencyMin 二重加算を避けるため 0 ms を要求する
+        assertEquals(0, low.requestedReceiverMinimumMs())
         assertEquals(50, low.requestedReceiverMaximumMs())
         val quality = low.withProfile(2)
         assertEquals(1500, quality.requestedPresentationMs())
-        assertEquals(250, quality.requestedReceiverMinimumMs())
+        assertEquals(0, quality.requestedReceiverMinimumMs())
         assertEquals(1500, quality.requestedReceiverMaximumMs())
     }
 
@@ -55,9 +56,10 @@ class ReceiverTimingTest {
     @Test
     fun corruptedStoredTimingCannotInvertOrOverflowTheWindow() {
         assertEquals(
-            ReceiverTiming(true, 10, 2000, 2000),
+            ReceiverTiming(true, 0, 2000, 2000),
             ReceiverTiming(true, -1, Int.MAX_VALUE, Int.MAX_VALUE),
         )
         assertEquals(2000, ReceiverTiming(true, 2000, 10, 20).maximumMs())
+        assertEquals(0, ReceiverTiming(true, 0, 50, 45).minimumMs())
     }
 }

@@ -330,7 +330,9 @@ class CaptureService : Service() {
                 }
             }
             if (!networkBound) localRoute = LocalRoute.acquire(receiver.host!!)
-            networkLease = NetworkLease(this, networkSettings!!.priority)
+            // 超低遅延モードではWi-Fi低遅延ロックとUDP優先送信も自動で最大化する
+            val effectiveNetworkPriority = networkSettings!!.priority || settings!!.ultraLowLatency
+            networkLease = NetworkLease(this, effectiveNetworkPriority)
             connection.mark(ConnectionTiming.Stage.NETWORK)
             var rootInput: PcmPipe? = null
             if (dedicatedHal) {
@@ -674,6 +676,8 @@ class CaptureService : Service() {
                                     settings!!.profile() +
                                     " compressedAudio=" +
                                     settings.compressedAudio +
+                                    " nativePcm=" +
+                                    settings.effectiveNativePcm() +
                                     " adaptiveBuffer=" +
                                     settings!!.effectiveAdaptiveBuffer() +
                                     "\n"))
@@ -741,8 +745,9 @@ class CaptureService : Service() {
             settings.requestedReceiverMaximumMs(),
             settings.packetFramesForBackend(dedicatedHal),
             settings.compressedAudio,
+            settings.effectiveNativePcm(),
             settings.effectiveAdaptiveBuffer(),
-            networkSettings.priority,
+            networkSettings.priority || settings.ultraLowLatency,
             true,
         )
     }

@@ -34,7 +34,7 @@ object ManualSettingsDialog {
         body.setPadding(padding, 0, padding, padding)
         ManualSettingsDialog.note(body, R.string.manual_description)
         val backend = intArrayOf(if (saved!!.dedicatedCapture) 1 else 0)
-        val codec = intArrayOf(if (saved!!.compressedAudio) 1 else 0)
+        val codec = intArrayOf(saved!!.transferFormat())
         val route =
             ManualSettingsDialog.choice(
                 body,
@@ -45,7 +45,11 @@ object ManualSettingsDialog {
         ManualSettingsDialog.choice(
             body,
             R.string.manual_encoding,
-            intArrayOf(R.string.manual_encoding_pcm, R.string.manual_encoding_alac),
+            intArrayOf(
+                R.string.manual_encoding_pcm,
+                R.string.manual_encoding_alac_uncompressed,
+                R.string.manual_encoding_alac,
+            ),
             codec,
         )
         val buffer =
@@ -119,7 +123,8 @@ object ManualSettingsDialog {
                 saved!!.requestedPresentationMs().toString(),
                 false,
             )
-        for (field in arrayOf<TextInputLayout?>(minimum, maximum, presentation)) field!!
+        minimum.setHelperText(context.getString(R.string.manual_integer_range, 0, 2000))
+        for (field in arrayOf<TextInputLayout?>(maximum, presentation)) field!!
             .setHelperText(context.getString(R.string.manual_integer_range, 10, 2000))
         val refresh = Runnable {
             val dedicated: Boolean = backend[0] == 1
@@ -233,7 +238,7 @@ object ManualSettingsDialog {
                                         packet,
                                         R.string.manual_packet_help,
                                     )!!
-                                val min = ManualSettingsDialog.integer(minimum, 10, 2000)
+                                val min = ManualSettingsDialog.integer(minimum, 0, 2000)
                                 val max = ManualSettingsDialog.integer(maximum, 10, 2000)
                                 val offset = ManualSettingsDialog.integer(presentation, 10, 2000)
                                 if (max < min)
@@ -249,7 +254,7 @@ object ManualSettingsDialog {
                                         offset,
                                         false,
                                         false,
-                                        codec[0] == 1,
+                                        codec[0] == 2,
                                         false,
                                         standard != 0,
                                         if (standard == 0) 1856 else standard,
@@ -260,6 +265,8 @@ object ManualSettingsDialog {
                                         true,
                                         timing,
                                         if (frames == 44) 44 else 88,
+                                        false,
+                                        codec[0] == 0,
                                     )
                                 apply.accept(value)
                                 dialog.dismiss()

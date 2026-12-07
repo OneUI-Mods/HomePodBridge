@@ -91,10 +91,12 @@ class MainActivity : AppCompatActivity(), BridgeState.Observer {
     private var captureBackendStatus: TextView? = null
     private var profileSelection: TextView? = null
     private var profileDetails: TextView? = null
+    private var transferFormatSelection: TextView? = null
     private var receiverTimingSelection: TextView? = null
     private var manualSummary: TextView? = null
     private var tabs: TabLayout? = null
     private var profileButton: Button? = null
+    private var transferFormatButton: Button? = null
     private val sharingHandler: Handler = Handler(Looper.getMainLooper())
     private var sharingAttempt: Long = 0
     private var awaitingSystemBridge: Boolean = false
@@ -392,6 +394,19 @@ class MainActivity : AppCompatActivity(), BridgeState.Observer {
         latencyControls.addView(captureBackendStatus)
         latencyControls.addView(label(getString(R.string.profiles_description), 14))
         body.addView(card(latencyControls))
+        // ネイティブ低遅延PCM (ct=1) と通常ALAC (ct=2) を音声タブから直接切り替えられるカード
+        val formatControls = LinearLayout(this)
+        formatControls.setOrientation(LinearLayout.VERTICAL)
+        transferFormatSelection = label("", 18)
+        formatControls.addView(transferFormatSelection)
+        transferFormatButton =
+            button(
+                getString(R.string.transfer_format_choose),
+                android.view.View.OnClickListener { view: View? -> chooseTransferFormat() },
+            )
+        formatControls.addView(transferFormatButton)
+        formatControls.addView(label(getString(R.string.transfer_format_description), 14))
+        body.addView(card(formatControls))
         body = tuningBody
         body.addView(label(getString(R.string.manual_description), 16))
         body.addView(
@@ -482,23 +497,51 @@ class MainActivity : AppCompatActivity(), BridgeState.Observer {
 
     private fun chooseProfile() {
         val settings = StreamSettings.load(this)
+        // ダイアログ表示順と内部プロファイルIDの対応（0=標準, 1=低遅延, 4=超低遅延, 2=高音質, 3=完全マニュアル）
+        val profileIds = intArrayOf(0, 1, 4, 2, 3)
+        val currentIndex = profileIds.indexOf(settings!!.profile()).let { if (it >= 0) it else 0 }
         MaterialAlertDialogBuilder(this)
             .setTitle(R.string.profile_choose)
             .setSingleChoiceItems(
                 arrayOf<String?>(
                     getString(R.string.profile_balanced),
                     getString(R.string.low_latency_mode),
+                    getString(R.string.ultra_low_latency_mode),
                     getString(R.string.high_quality_mode),
                     getString(R.string.profile_manual),
                 ),
-                settings!!.profile(),
+                currentIndex,
                 android.content.DialogInterface.OnClickListener {
                     dialog: DialogInterface?,
                     which: Int ->
+                    val selectedProfile = profileIds[which]
                     applySettings(
-                        if (which == 3) StreamSettings.savedManual(this)
-                        else StreamSettings.load(this)!!.preset(which)!!,
+                        if (selectedProfile == 3) StreamSettings.savedManual(this)
+                        else StreamSettings.load(this)!!.preset(selectedProfile)!!,
                     )
+                    dialog!!.dismiss()
+                },
+            )
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    /** 低遅延ネイティブPCM (ct=1) と通常ALAC / 可逆圧縮ALAC (ct=2) を選択するダイアログを表示する。 */
+    private fun chooseTransferFormat() {
+        val settings = StreamSettings.load(this)
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.transfer_format_choose)
+            .setSingleChoiceItems(
+                arrayOf<String?>(
+                    getString(R.string.manual_encoding_pcm),
+                    getString(R.string.manual_encoding_alac_uncompressed),
+                    getString(R.string.manual_encoding_alac),
+                ),
+                settings!!.transferFormat(),
+                android.content.DialogInterface.OnClickListener {
+                    dialog: DialogInterface?,
+                    which: Int ->
+                    applySettings(StreamSettings.load(this)!!.withTransferFormat(which))
                     dialog!!.dismiss()
                 },
             )
@@ -526,10 +569,23 @@ class MainActivity : AppCompatActivity(), BridgeState.Observer {
             getString(
                 R.string.profile_selected,
                 getString(
-                    if (settings!!.lowLatency) R.string.low_latency_mode
+                    if (settings!!.ultraLowLatency) R.string.ultra_low_latency_mode
+                    else if (settings!!.lowLatency) R.string.low_latency_mode
                     else if (settings!!.highQuality) R.string.high_quality_mode
                     else if (settings!!.manualMode) R.string.profile_manual
                     else R.string.profile_balanced,
+                ),
+            ),
+        )
+        transferFormatSelection!!.setText(
+            getString(
+                R.string.manual_encoding,
+                getString(
+                    when (settings!!.transferFormat()) {
+                        0 -> R.string.manual_encoding_pcm
+                        1 -> R.string.manual_encoding_alac_uncompressed
+                        else -> R.string.manual_encoding_alac
+                    },
                 ),
             ),
         )

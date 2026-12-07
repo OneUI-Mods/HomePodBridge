@@ -149,17 +149,21 @@ public:
     void setPresentationLatencyMs(uint32_t milliseconds) {
         requestedLatency_ = latency_ = std::clamp(milliseconds, 10u, 2000u) * 44100u / 1000u;
         if (!independentReceiverTiming_) {
-            requestedReceiverMinimum_ = std::min(requestedLatency_, 11025u);
+            // AirPlayReceiver は latencyMin >= L_platform 時に audioLatencyOffset = latencyMin - L_platform を
+            // 再生時刻へ上乗せして二重加算する。Apple公式のシステム音声(APSAudioLatencyMinForSystemAudioMs == 0)と
+            // 同様に linked 時は 0 を要求し、実遅延を presentationMs と一致させる。
+            requestedReceiverMinimum_ = 0u;
             requestedReceiverMaximum_ = requestedLatency_;
         }
     }
     // Configure before start. Explicit timing keeps the RTP offset independent of receiver bounds.
     void setReceiverLatencyRangeMs(uint32_t minimum, uint32_t maximum) {
         independentReceiverTiming_ = true;
-        requestedReceiverMinimum_ = std::clamp(minimum, 10u, 2000u) * 44100u / 1000u;
+        requestedReceiverMinimum_ = std::clamp(minimum, 0u, 2000u) * 44100u / 1000u;
         requestedReceiverMaximum_ = std::max(requestedReceiverMinimum_,
             std::clamp(maximum, 10u, 2000u) * 44100u / 1000u);
     }
+    bool usingRawPcm() const;
     uint32_t advertisedReceiverMinimumFrames() const {
         return latencyCompatibilityFallback_ ? 11025u : requestedReceiverMinimum_;
     }
@@ -176,6 +180,9 @@ public:
     uint64_t bufferingFrames() const { return bufferingFrames_; }
     uint64_t rebufferCount() const { return rebufferCount_; }
     void setCompressedAudio(bool enabled);
+    // HomePod等の対応機でネイティブPCM (ct=1, audioFormat=0x800) を優先使用するか（false時は通常ALAC ct=2を使用）
+    void setPreferRawPcm(bool enabled) { preferRawPcm_ = enabled; }
+    bool preferRawPcm() const { return preferRawPcm_; }
     uint64_t rawAudioBytes() const { return rawAudioBytes_; }
     uint64_t encodedAudioBytes() const { return encodedAudioBytes_; }
     uint64_t maximumEncodeMicros() const { return maximumEncodeMicros_; }
@@ -330,6 +337,7 @@ private:
     void handlePairVerifyM2_(const std::string& body);
     // AP2 binary-plist SETUP (session + stream) and RECORD.
     void sendAp2Info_();
+    void handleAp2Info_(const std::string& body);
     // AP2 SETUP/RECORD etc. are RTSP methods on the rtsp://host/sessionId URI
     // (NOT a POST /setup path, that 404s), but their replies carry a
     // binary-plist body, so they route through the body-capturing pairing
@@ -382,6 +390,7 @@ private:
     double       maximumVolumePct_ = 100;
     bool         waitingInitialVolume_ = false;
     std::unique_ptr<LosslessAlacEncoder> alacEncoder_;
+    bool preferRawPcm_ = true;
     uint64_t rawAudioBytes_ = 0, encodedAudioBytes_ = 0, maximumEncodeMicros_ = 0;
 
     // -- RTSP session -------------------------------------------------
@@ -440,7 +449,7 @@ private:
     bool deferInput_=false,inputReady_=true;
     uint32_t shortPacketFrames_ = 88;
     uint32_t packetFrames_ = 352;
-    uint32_t requestedReceiverMinimum_ = 11025, requestedReceiverMaximum_ = 66150;
+    uint32_t requestedReceiverMinimum_ = 0, requestedReceiverMaximum_ = 66150;
     bool independentReceiverTiming_ = false;
     int32_t receiverMaximumLatency_ = -1;
     int32_t receiverMinimumLatency_ = -1; // unknown when the receiver omits its bounds

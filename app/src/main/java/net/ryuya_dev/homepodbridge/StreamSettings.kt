@@ -21,13 +21,14 @@ constructor(
     deviceBuffer: Boolean = false,
     deviceBufferFrames: Int = 1856,
     dedicatedCapture: Boolean = false,
-    receiverTiming: ReceiverTiming? =
-        ReceiverTiming.linked(if (lowLatency) 50 else if (highQuality) 1500 else latencyMs),
+    receiverTiming: ReceiverTiming? = null,
     shortAudioPackets: Boolean = false,
     shortMixerPeriod: Boolean = false,
     manualMode: Boolean = false,
     phoneTiming: PhoneTiming? = PhoneTiming.fastest(),
     shortPacketFrames: Int = 88,
+    ultraLowLatency: Boolean = false,
+    nativePcm: Boolean = true,
 ) {
     val wholeDevice: Boolean
     val bufferMs: Int
@@ -46,6 +47,10 @@ constructor(
     val manualMode: Boolean
     val phoneTiming: PhoneTiming
     val shortPacketFrames: Int
+    /** 全項目を物理限界付近まで切り詰めた超低遅延プリセットが有効か。 */
+    val ultraLowLatency: Boolean
+    /** 非圧縮時に AirPlay 2 ネイティブPCM (ct=1, audioFormat=0x800) を優先使用するか（false時は通常ALAC ct=2）。 */
+    val nativePcm: Boolean
 
     fun save(context: Context) {
         saveTo(context.getSharedPreferences("stream", Context.MODE_PRIVATE))
@@ -60,8 +65,10 @@ constructor(
             .putInt("blockMs", blockMs)
             .putInt("latencyMs", latencyMs)
             .putBoolean("lowLatency", lowLatency)
+            .putBoolean("ultraLowLatency", ultraLowLatency)
             .putBoolean("highQuality", highQuality)
             .putBoolean("compressedAudio", compressedAudio)
+            .putBoolean("nativePcm", nativePcm)
             .putBoolean("adaptiveBuffer", adaptiveBuffer)
             .putBoolean("deviceBuffer", deviceBuffer)
             .putBoolean("dedicatedCapture", dedicatedCapture)
@@ -98,6 +105,8 @@ constructor(
             manualMode,
             phoneTiming,
             shortPacketFrames,
+            ultraLowLatency,
+            nativePcm,
         )
     }
 
@@ -120,6 +129,8 @@ constructor(
             profile == 3,
             phoneTiming,
             shortPacketFrames,
+            profile == 4,
+            nativePcm,
         )
     }
 
@@ -142,7 +153,54 @@ constructor(
             manualMode,
             phoneTiming,
             shortPacketFrames,
+            ultraLowLatency,
+            nativePcm,
         )
+    }
+
+    /** ネイティブ低遅延PCM (ct=1) と通常ALAC (ct=2) の優先設定を切り替える。 */
+    fun withNativePcm(enabled: Boolean): StreamSettings {
+        return StreamSettings(
+            wholeDevice,
+            bufferMs,
+            blockMs,
+            latencyMs,
+            lowLatency,
+            highQuality,
+            compressedAudio,
+            adaptiveBuffer,
+            deviceBuffer,
+            deviceBufferFrames,
+            dedicatedCapture,
+            receiverTiming,
+            shortAudioPackets,
+            shortMixerPeriod,
+            manualMode,
+            phoneTiming,
+            shortPacketFrames,
+            ultraLowLatency,
+            enabled,
+        )
+    }
+
+    /** 転送形式（0=低遅延ネイティブPCM, 1=通常ALAC非圧縮, 2=可逆圧縮ALAC）を一括設定する。 */
+    fun withTransferFormat(format: Int): StreamSettings {
+        return when (format) {
+            0 -> withCompression(false).withNativePcm(true)
+            1 -> withCompression(false).withNativePcm(false)
+            2 -> withCompression(true).withNativePcm(false)
+            else -> throw IllegalArgumentException("Unsupported transfer format")
+        }
+    }
+
+    /** 現在の転送形式（0=低遅延ネイティブPCM, 1=通常ALAC非圧縮, 2=可逆圧縮ALAC）を返す。 */
+    fun transferFormat(): Int {
+        return if (compressedAudio) 2 else if (nativePcm) 0 else 1
+    }
+
+    /** 実際にネイティブ低遅延PCM (ct=1) を優先要求するかどうかを返す。 */
+    fun effectiveNativePcm(): Boolean {
+        return !compressedAudio && nativePcm
     }
 
     fun withBuffers(buffer: Int, block: Int, latency: Int): StreamSettings {
@@ -164,6 +222,8 @@ constructor(
             manualMode,
             phoneTiming,
             shortPacketFrames,
+            false,
+            nativePcm,
         )
     }
 
@@ -186,6 +246,8 @@ constructor(
             manualMode,
             phoneTiming,
             shortPacketFrames,
+            ultraLowLatency,
+            nativePcm,
         )
     }
 
@@ -208,6 +270,8 @@ constructor(
             manualMode,
             phoneTiming,
             shortPacketFrames,
+            ultraLowLatency,
+            nativePcm,
         )
     }
 
@@ -230,6 +294,8 @@ constructor(
             manualMode,
             phoneTiming,
             shortPacketFrames,
+            ultraLowLatency,
+            nativePcm,
         )
     }
 
@@ -252,6 +318,8 @@ constructor(
             manualMode,
             phoneTiming,
             shortPacketFrames,
+            ultraLowLatency,
+            nativePcm,
         )
     }
 
@@ -274,6 +342,8 @@ constructor(
             manualMode,
             phoneTiming,
             shortPacketFrames,
+            ultraLowLatency,
+            nativePcm,
         )
     }
 
@@ -296,6 +366,8 @@ constructor(
             manualMode,
             phoneTiming,
             shortPacketFrames,
+            ultraLowLatency,
+            nativePcm,
         )
     }
 
@@ -318,6 +390,8 @@ constructor(
             manualMode,
             phoneTiming,
             shortPacketFrames,
+            ultraLowLatency,
+            nativePcm,
         )
     }
 
@@ -340,6 +414,8 @@ constructor(
             enabled,
             phoneTiming,
             shortPacketFrames,
+            if (enabled) false else ultraLowLatency,
+            nativePcm,
         )
     }
 
@@ -362,6 +438,8 @@ constructor(
             manualMode,
             timing,
             shortPacketFrames,
+            ultraLowLatency,
+            nativePcm,
         )
     }
 
@@ -392,13 +470,40 @@ constructor(
             effectiveShortMixerPeriod(),
             true,
             if (effectiveShortMixerPeriod()) effectivePhoneTiming() else PhoneTiming(21, 800),
-            shortPacketFrames,
+            if (ultraLowLatency) 44 else shortPacketFrames,
+            false,
+            nativePcm,
         )
     }
 
     fun preset(selected: Int): StreamSettings {
         if (selected == 3) return asManual()
-        require(!(selected < 0 || selected > 2))
+        require(!(selected < 0 || selected > 4))
+        if (selected == 4) {
+            // 超低遅延モード（極限）：専用HAL・1.09ms周期・64フレーム待ち・送信前0ms・
+            // 44フレーム(1ms)ネイティブPCM・latencyMin=0ms・再生目標44ms・標準経路時も最小928フレーム。
+            return StreamSettings(
+                wholeDevice = wholeDevice,
+                bufferMs = 0,
+                blockMs = 2,
+                latencyMs = 44,
+                lowLatency = false,
+                highQuality = false,
+                compressedAudio = false,
+                adaptiveBuffer = false,
+                deviceBuffer = true,
+                deviceBufferFrames = 928,
+                dedicatedCapture = true,
+                receiverTiming = ReceiverTiming.linked(44),
+                shortAudioPackets = true,
+                shortMixerPeriod = true,
+                manualMode = false,
+                phoneTiming = PhoneTiming.fastest(),
+                shortPacketFrames = 44,
+                ultraLowLatency = true,
+                nativePcm = true,
+            )
+        }
         var base = withProfile(selected)
         if (selected == 0) base = base!!.withBuffers(150, 10, 1500)
         return base!!
@@ -406,16 +511,19 @@ constructor(
             .withCompression(false)!!
             .withDedicatedCapture(selected == 1)!!
             .withShortMixerPeriod(selected == 1)!!
-            .withShortAudioPackets(false)!!
+            .withShortAudioPackets(selected == 1)!!
+            .withShortPacketFrames(88)!!
             .withReceiverTiming(ReceiverTiming.linked(if (selected == 1) 50 else 1500))
     }
 
     fun effectiveShortMixerPeriod(): Boolean {
-        return effectiveDedicatedCapture() && (manualMode || shortMixerPeriod)
+        return effectiveDedicatedCapture() && (manualMode || ultraLowLatency || shortMixerPeriod)
     }
 
     fun effectiveShortAudioPackets(): Boolean {
-        return effectiveDedicatedCapture() && shortAudioPackets
+        // 低遅延・超低遅延プリセットで専用HAL有効時は短縮パケットを既定利用し、
+        // 352フレーム(8ms)時のパケット化先行ロスによるジッタ余白圧迫を防ぐ。
+        return effectiveDedicatedCapture() && (ultraLowLatency || lowLatency || shortAudioPackets)
     }
 
     fun withShortPacketFrames(frames: Int): StreamSettings {
@@ -437,6 +545,8 @@ constructor(
             manualMode,
             phoneTiming,
             frames,
+            ultraLowLatency,
+            nativePcm,
         )
     }
 
@@ -445,12 +555,14 @@ constructor(
     }
 
     fun packetFramesForBackend(dedicatedActive: Boolean): Int {
-        return if (dedicatedActive && effectiveShortAudioPackets()) shortPacketFrames else 352
+        if (!dedicatedActive || !effectiveShortAudioPackets()) return 352
+        return if (ultraLowLatency) 44 else shortPacketFrames
     }
 
     fun requestedReceiverMinimumMs(): Int {
-        return if (receiverTiming!!.independent) receiverTiming!!.minimumMs
-        else min(effectiveLatencyMs(), 250)
+        // 連動モードでは Apple 標準システム音声と同様に 0 ms を要求し、
+        // AirPlayReceiver の latencyMin 二重加算による実遅延増大を防ぐ。
+        return if (receiverTiming!!.independent) receiverTiming!!.minimumMs else 0
     }
 
     fun requestedReceiverMaximumMs(): Int {
@@ -464,19 +576,22 @@ constructor(
     }
 
     fun effectiveDedicatedCapture(): Boolean {
-        return (lowLatency || manualMode) && dedicatedCapture
+        return (ultraLowLatency || lowLatency || manualMode) && dedicatedCapture
     }
 
     fun effectiveDeviceBuffer(): Boolean {
-        return (lowLatency || manualMode) && deviceBuffer
+        return (ultraLowLatency || lowLatency || manualMode) && deviceBuffer
     }
 
     fun effectiveAdaptiveBuffer(): Boolean {
-        return !manualMode && lowLatency && adaptiveBuffer
+        return !manualMode && !ultraLowLatency && lowLatency && adaptiveBuffer
     }
 
     fun profile(): Int {
-        return if (manualMode) 3 else if (lowLatency) 1 else if (highQuality) 2 else 0
+        return if (manualMode) 3
+        else if (ultraLowLatency) 4
+        else if (lowLatency) 1
+        else if (highQuality) 2 else 0
     }
 
     fun samplesPerRead(): Int {
@@ -489,21 +604,25 @@ constructor(
     }
 
     fun effectiveBufferMs(): Int {
-        return if (lowLatency) (if (adaptiveBuffer) 8 else 0)
+        return if (ultraLowLatency) 0
+        else if (lowLatency) (if (adaptiveBuffer) 8 else 0)
         else if (highQuality) 150 else bufferMs
     }
 
     fun effectiveBlockMs(): Int {
-        return if (lowLatency) 2 else if (highQuality) 10 else blockMs
+        return if (ultraLowLatency || lowLatency) 2 else if (highQuality) 10 else blockMs
     }
 
     fun effectiveLatencyMs(): Int {
-        return if (lowLatency) 50 else if (highQuality) 1500 else latencyMs
+        return if (ultraLowLatency) 44
+        else if (lowLatency) 50
+        else if (highQuality) 1500 else latencyMs
     }
 
-    /** プリセット低遅延またはマニュアル設定で低遅延構成を選んでいるかどうかを返す。 */
+    /** プリセット低遅延・超低遅延またはマニュアル設定で低遅延構成を選んでいるかどうかを返す。 */
     fun isLowLatencyTarget(): Boolean {
-        return lowLatency ||
+        return ultraLowLatency ||
+            lowLatency ||
             (manualMode &&
                 (effectiveBlockMs() <= 5 ||
                     requestedPresentationMs() <= 100 ||
@@ -515,7 +634,9 @@ constructor(
         var bufferMs: Int = bufferMs
         var blockMs: Int = blockMs
         var latencyMs: Int = latencyMs
+        var lowLatency: Boolean = lowLatency
         var highQuality: Boolean = highQuality
+        var ultraLowLatency: Boolean = ultraLowLatency
         var deviceBufferFrames: Int = deviceBufferFrames
         var receiverTiming: ReceiverTiming? = receiverTiming
         var manualMode: Boolean = manualMode
@@ -528,10 +649,21 @@ constructor(
         latencyMs =
             BufferLimits.clamp(latencyMs, BufferLimits.TIMING_MIN_MS, BufferLimits.TIMING_MAX_MS)
         deviceBufferFrames = if (deviceBufferFrames == 928) 928 else 1856
+        if (ultraLowLatency) {
+            lowLatency = false
+            highQuality = false
+            manualMode = false
+        }
         if (lowLatency) highQuality = false
         if (lowLatency || highQuality) manualMode = false
         if (phoneTiming == null) phoneTiming = PhoneTiming.fastest()
-        if (receiverTiming == null) receiverTiming = ReceiverTiming.linked(latencyMs)
+        if (receiverTiming == null) {
+            receiverTiming =
+                ReceiverTiming.linked(
+                    if (ultraLowLatency) 44
+                    else if (lowLatency) 50 else if (highQuality) 1500 else latencyMs
+                )
+        }
 
         this.wholeDevice = wholeDevice
         this.bufferMs = bufferMs
@@ -550,6 +682,8 @@ constructor(
         this.manualMode = manualMode
         this.phoneTiming = phoneTiming
         this.shortPacketFrames = shortPacketFrames
+        this.ultraLowLatency = ultraLowLatency
+        this.nativePcm = nativePcm
     }
 
     companion object {
@@ -562,24 +696,26 @@ constructor(
         private fun read(preferences: SharedPreferences): StreamSettings {
             val saved =
                 StreamSettings(
-                    preferences.getBoolean("wholeDevice", false),
-                    preferences.getInt("bufferMs", 150),
-                    preferences.getInt("blockMs", 10),
-                    preferences.getInt("latencyMs", 1500),
-                    preferences.getBoolean("lowLatency", false),
-                    preferences.getBoolean("highQuality", false),
-                    preferences.getBoolean("compressedAudio", false),
-                    preferences.getBoolean("adaptiveBuffer", true),
-                    preferences.getBoolean("deviceBuffer", false),
-                    preferences.getInt("deviceBufferFrames", 1856),
-                    preferences.getBoolean("dedicatedCapture", false),
+                    wholeDevice = preferences.getBoolean("wholeDevice", false),
+                    bufferMs = preferences.getInt("bufferMs", 150),
+                    blockMs = preferences.getInt("blockMs", 10),
+                    latencyMs = preferences.getInt("latencyMs", 1500),
+                    lowLatency = preferences.getBoolean("lowLatency", false),
+                    highQuality = preferences.getBoolean("highQuality", false),
+                    compressedAudio = preferences.getBoolean("compressedAudio", false),
+                    adaptiveBuffer = preferences.getBoolean("adaptiveBuffer", true),
+                    deviceBuffer = preferences.getBoolean("deviceBuffer", false),
+                    deviceBufferFrames = preferences.getInt("deviceBufferFrames", 1856),
+                    dedicatedCapture = preferences.getBoolean("dedicatedCapture", false),
+                    ultraLowLatency = preferences.getBoolean("ultraLowLatency", false),
+                    nativePcm = preferences.getBoolean("nativePcm", true),
                 )
             val target = saved.effectiveLatencyMs()
             return saved
                 .withReceiverTiming(
                     ReceiverTiming(
                         preferences.getBoolean("independentReceiverTiming", false),
-                        preferences.getInt("receiverMinimumMs", min(target, 250)),
+                        preferences.getInt("receiverMinimumMs", 0),
                         preferences.getInt("receiverMaximumMs", target),
                         preferences.getInt("presentationOffsetMs", target),
                     )
@@ -619,9 +755,13 @@ constructor(
 
     fun lowLatency(): Boolean = lowLatency
 
+    fun ultraLowLatency(): Boolean = ultraLowLatency
+
     fun highQuality(): Boolean = highQuality
 
     fun compressedAudio(): Boolean = compressedAudio
+
+    fun nativePcm(): Boolean = nativePcm
 
     fun adaptiveBuffer(): Boolean = adaptiveBuffer
 
@@ -650,8 +790,10 @@ constructor(
             blockMs == other.blockMs &&
             latencyMs == other.latencyMs &&
             lowLatency == other.lowLatency &&
+            ultraLowLatency == other.ultraLowLatency &&
             highQuality == other.highQuality &&
             compressedAudio == other.compressedAudio &&
+            nativePcm == other.nativePcm &&
             adaptiveBuffer == other.adaptiveBuffer &&
             deviceBuffer == other.deviceBuffer &&
             deviceBufferFrames == other.deviceBufferFrames &&
@@ -669,8 +811,10 @@ constructor(
         result = 31 * result + blockMs.hashCode()
         result = 31 * result + latencyMs.hashCode()
         result = 31 * result + lowLatency.hashCode()
+        result = 31 * result + ultraLowLatency.hashCode()
         result = 31 * result + highQuality.hashCode()
         result = 31 * result + compressedAudio.hashCode()
+        result = 31 * result + nativePcm.hashCode()
         result = 31 * result + adaptiveBuffer.hashCode()
         result = 31 * result + deviceBuffer.hashCode()
         result = 31 * result + deviceBufferFrames.hashCode()
@@ -685,5 +829,5 @@ constructor(
     }
 
     override fun toString(): String =
-        "StreamSettings[wholeDevice=$wholeDevice, bufferMs=$bufferMs, blockMs=$blockMs, latencyMs=$latencyMs, lowLatency=$lowLatency, highQuality=$highQuality, compressedAudio=$compressedAudio, adaptiveBuffer=$adaptiveBuffer, deviceBuffer=$deviceBuffer, deviceBufferFrames=$deviceBufferFrames, dedicatedCapture=$dedicatedCapture, receiverTiming=$receiverTiming, shortAudioPackets=$shortAudioPackets, shortMixerPeriod=$shortMixerPeriod, manualMode=$manualMode, phoneTiming=$phoneTiming, shortPacketFrames=$shortPacketFrames]"
+        "StreamSettings[wholeDevice=$wholeDevice, bufferMs=$bufferMs, blockMs=$blockMs, latencyMs=$latencyMs, lowLatency=$lowLatency, ultraLowLatency=$ultraLowLatency, highQuality=$highQuality, compressedAudio=$compressedAudio, nativePcm=$nativePcm, adaptiveBuffer=$adaptiveBuffer, deviceBuffer=$deviceBuffer, deviceBufferFrames=$deviceBufferFrames, dedicatedCapture=$dedicatedCapture, receiverTiming=$receiverTiming, shortAudioPackets=$shortAudioPackets, shortMixerPeriod=$shortMixerPeriod, manualMode=$manualMode, phoneTiming=$phoneTiming, shortPacketFrames=$shortPacketFrames]"
 }

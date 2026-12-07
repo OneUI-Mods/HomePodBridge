@@ -463,7 +463,8 @@ class CommandService : Service() {
                 val maximum = intent!!.getIntExtra("maximum_ms", -1)
                 val presentation = intent!!.getIntExtra("presentation_ms", -1)
                 if (
-                    minimum < 10 ||
+                    minimum < 0 ||
+                        maximum < 10 ||
                         maximum > 2000 ||
                         minimum > maximum ||
                         presentation < 10 ||

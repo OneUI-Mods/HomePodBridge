@@ -61,7 +61,7 @@ class ManualSettingsTest {
     }
 
     @Test
-    fun presetsAreExclusiveAndDoNotEnableShortPackets() {
+    fun presetsAreExclusiveAndLowLatencyUsesShortPacketsOnDedicatedCapture() {
         val base =
             StreamSettings(true, 19, 4, 87).withProfile(3).withPhoneTiming(PhoneTiming(8, 350))
         val low = base.preset(1)
@@ -69,20 +69,25 @@ class ManualSettingsTest {
         assertFalse(low.manualMode())
         assertTrue(low.effectiveDedicatedCapture())
         assertTrue(low.effectiveShortMixerPeriod())
-        assertFalse(low.effectiveShortAudioPackets())
+        assertTrue(low.effectiveShortAudioPackets())
+        assertEquals(88, low.packetFramesForBackend(true))
+        assertEquals(352, low.packetFramesForBackend(false))
         assertFalse(low.effectiveAdaptiveBuffer())
         assertFalse(low.compressedAudio())
         assertEquals(0, low.effectiveBufferMs())
+        assertEquals(0, low.requestedReceiverMinimumMs())
         assertEquals(50, low.requestedPresentationMs())
         val balanced = base.preset(0)
         assertEquals(0, balanced.profile())
         assertEquals(150, balanced.effectiveBufferMs())
         assertEquals(1500, balanced.requestedPresentationMs())
         assertFalse(balanced.effectiveDedicatedCapture())
+        assertFalse(balanced.effectiveShortAudioPackets())
         val quality = base.preset(2)
         assertEquals(2, quality.profile())
         assertEquals(1500, quality.requestedPresentationMs())
         assertFalse(quality.effectiveShortMixerPeriod())
+        assertFalse(quality.effectiveShortAudioPackets())
         assertFalse(quality.compressedAudio())
     }
 

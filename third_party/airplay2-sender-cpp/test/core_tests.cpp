@@ -345,6 +345,7 @@ struct FakeReceiver {
     bool badVerifySignature = false;
     bool holdVolume = false, rejectVolume = false;
     std::optional<airplay::bplist::Value> latencyMinimum, latencyMaximum;
+    std::optional<int64_t> infoAudioStreamMask;
     int streamSetups = 0, setupRejectCode = 0;
     bool rejectAllStreamSetups = false;
     std::string heldVolumeReply;
@@ -454,6 +455,20 @@ struct FakeReceiver {
         return pcm;
     }
 
+    // AP2 ネイティブ非圧縮 PCM (ct=1, audioFormat=0x800): 復号後にビッグエンディアン16bit PCMを復元する
+    std::optional<std::vector<int16_t>> decodeRawPcmAudio(const std::string& pkt) {
+        if (pkt.size() < 12 + 16 + 8) return std::nullopt;
+        const Bytes aad(pkt.begin() + 4, pkt.begin() + 12);
+        const Bytes nonce(pkt.end() - 8, pkt.end());
+        const Bytes ctTag(pkt.begin() + 12, pkt.end() - 8);
+        auto dec = airplay::chacha20Poly1305Decrypt(audioKey, nonce, ctTag, aad);
+        if (!dec || (dec->size() % 4) != 0) return std::nullopt;
+        const std::string plain = strOf(*dec);
+        std::vector<int16_t> pcm(plain.size() / 2);
+        for (size_t i = 0; i < pcm.size(); ++i) pcm[i] = int16_t(be16(plain, i * 2));
+        return pcm;
+    }
+
 private:
     static std::string cseqLine(const Request& r) {
         const std::string c = r.h("cseq");
@@ -523,7 +538,17 @@ private:
             return rtsp200(r, "", strOf(body), "application/x-apple-binary-plist");
         }
         if (r.method == "RECORD")   return rtsp200(r, "Audio-Latency: 11025\r\n");
-        if (r.method == "GET")      return rtsp200(r);
+        if (r.method == "GET") {
+            if (r.uri == "/info" && infoAudioStreamMask) {
+                bplist::Dict sf;
+                sf.emplace_back("audioStream", bplist::Value::integer(*infoAudioStreamMask));
+                bplist::Dict info;
+                info.emplace_back("supportedFormats", bplist::Value::object(std::move(sf)));
+                const Bytes body = bplist::encode(bplist::Value::object(std::move(info)));
+                return rtsp200(r, "", strOf(body), "application/x-apple-binary-plist");
+            }
+            return rtsp200(r);
+        }
         if (r.method == "SET_PARAMETER") return rejectVolume ? http(r, 400, "Bad Request") : rtsp200(r);
         if (r.method == "POST")     return rtsp200(r);   // /feedback
         if (r.method == "FLUSH")    return rtsp200(r);
@@ -1077,7 +1102,7 @@ void testAp2Transient() {
         auto i = [&](const char* k) { auto* v = st.find(k); return v ? v->asInt(-1) : int64_t(-1); };
         CHECK(i("audioFormat") == 0x40000 && i("ct") == 2 && i("type") == 0x60 && i("spf") == 352 && i("sr") == 44100,
               "realtime ALAC stream: audioFormat 0x40000, ct 2, type 0x60, spf 352, sr 44100");
-        CHECK(i("controlPort") == 40002 && i("latencyMin") == 11025 && i("latencyMax") == 66150, "our control port + configured latency window");
+        CHECK(i("controlPort") == 40002 && i("latencyMin") == 0 && i("latencyMax") == 66150, "our control port + configured latency window (linked latencyMin=0)");
         CHECK(i("dataPort") == 40001, "realtime stream advertises the bound sender audio port");
         CHECK(i("streamConnectionID") == int64_t(sid), "streamConnectionID == the rtsp session id");
         auto* shk = st.find("shk");
@@ -1836,7 +1861,7 @@ void testZeroReserveStaleSilence() {
 void testIndependentReceiverTiming() {
     using airplay::bplist::Value;
     g_test = "independent receiver window and presentation timeline";
-    for (const auto& values : {std::array<uint32_t,3>{50,50,20}, {20,40,50}, {50,2000,10}}) {
+    for (const auto& values : {std::array<uint32_t,3>{0,50,45}, {50,50,20}, {20,40,50}, {50,2000,10}}) {
         Rig r;
         r.sender->setVolumePolicy(0,100);
         r.sender->setInputBufferFrames(0);
@@ -1902,7 +1927,7 @@ void testAp2LatencyNegotiation() {
         REQUIRE(plist && plist->find("streams"), "stream descriptor present");
         const auto& stream = plist->find("streams")->arr.front();
         CHECK(stream.find("latencyMax")->asInt() == target * 44100 / 1000, "maximum follows requested target instead of fixed two seconds");
-        CHECK(stream.find("latencyMin")->asInt() == std::min(target * 44100 / 1000, 11025u), "minimum never exceeds maximum");
+        CHECK(stream.find("latencyMin")->asInt() == 0, "linked mode requests latencyMin=0 to avoid AirPlayReceiver double-counting");
         CHECK(r.sender->presentationLatencyFrames() == target * 44100 / 1000, "effective target retained when receiver omits bounds");
         CHECK(r.sender->receiverMinimumLatencyFrames() == -1, "omitted receiver minimum remains unknown");
         CHECK(!r.launchedOk && r.io.takeUdp().empty(), "no readiness or RTP before mute ACK");
@@ -2119,6 +2144,90 @@ void testCompressedAp2Audio() {
         r.sender->stop();
 }
 
+void testNativeRawPcmAndFallback() {
+    g_test = "AP2 native uncompressed PCM (ct=1, audioFormat=0x800), matching spf, and fallback";
+    {
+        Rig r;
+        // HomePod mini 実機の /info supportedFormats.audioStream = 0x01440800 (PCM 0x800 を含む)
+        r.rx.infoAudioStreamMask = 0x01440800;
+        r.sender->setPresentationLatencyMs(50);
+        REQUIRE(r.sender->setAudioPacketFrames(88), "88-frame short packets accepted");
+        runAp2Handshake(r, FakeReceiver::Mode::Ap2Transient, RaopDeviceInfo::Auth::HapTransient);
+        REQUIRE(r.launchedOk && *r.launchedOk, "native PCM AP2 handshake");
+        CHECK(r.sender->usingRawPcm(), "sender activates native raw PCM when receiver advertises 0x800");
+        auto plist = airplay::bplist::decode(bytesOf(r.rx.last("SETUP")->body));
+        REQUIRE(plist && plist->find("streams"), "stream SETUP descriptor");
+        const auto& st = plist->find("streams")->arr.front();
+        CHECK(st.find("audioFormat")->asInt() == 0x800 && st.find("ct")->asInt() == 1,
+              "stream SETUP negotiates native PCM (audioFormat=0x800, ct=1)");
+        CHECK(st.find("spf")->asInt() == 88 && st.find("latencyMin")->asInt() == 0,
+              "stream SETUP advertises matching spf=88 and latencyMin=0");
+        r.io.takeUdp();
+        std::vector<int16_t> audio(88 * 2);
+        for (size_t idx = 0; idx < audio.size(); ++idx)
+            audio[idx] = static_cast<int16_t>((idx * 257) - 10000);
+        REQUIRE(r.ring.tryPush(audio), "88-frame PCM queued");
+        r.advance(2);
+        auto packets = r.io.takeUdp();
+        REQUIRE(packets.size() == 1, "one native PCM packet sent");
+        CHECK(packets[0].data.size() == 12 + 88 * 4 + 16 + 8,
+              "raw PCM packet carries zero ALAC framing overhead");
+        auto decoded = r.rx.decodeRawPcmAudio(packets[0].data);
+        CHECK(decoded && *decoded == audio, "encrypted big-endian PCM round-trips bit-identically");
+        r.sender->stop();
+    }
+    {
+        // 圧縮ALACが明示指定された場合は、レシーバーが0x800対応でもALAC(ct=2)を維持する
+        Rig r;
+        r.rx.infoAudioStreamMask = 0x01440800;
+        r.sender->setCompressedAudio(true);
+        r.sender->setPresentationLatencyMs(50);
+        runAp2Handshake(r, FakeReceiver::Mode::Ap2Transient, RaopDeviceInfo::Auth::HapTransient);
+        REQUIRE(r.launchedOk && *r.launchedOk, "compressed ALAC stays ALAC on PCM-capable receiver");
+        CHECK(!r.sender->usingRawPcm(), "compressedAudio=true disables raw PCM");
+        auto plist = airplay::bplist::decode(bytesOf(r.rx.last("SETUP")->body));
+        const auto& st = plist->find("streams")->arr.front();
+        CHECK(st.find("audioFormat")->asInt() == 0x40000 && st.find("ct")->asInt() == 2,
+              "compressed mode negotiates ALAC (0x40000, ct=2)");
+        r.sender->stop();
+    }
+    {
+        // ネイティブPCMを明示的にOFFにした場合は、レシーバーが0x800対応でも通常ALAC(ct=2, spf=352)を使用する
+        Rig r;
+        r.rx.infoAudioStreamMask = 0x01440800;
+        r.sender->setPreferRawPcm(false);
+        r.sender->setPresentationLatencyMs(50);
+        REQUIRE(r.sender->setAudioPacketFrames(88), "88-frame configured with standard ALAC");
+        runAp2Handshake(r, FakeReceiver::Mode::Ap2Transient, RaopDeviceInfo::Auth::HapTransient);
+        REQUIRE(r.launchedOk && *r.launchedOk, "explicit standard ALAC handshake succeeds");
+        CHECK(!r.sender->usingRawPcm(), "preferRawPcm=false disables raw PCM");
+        auto plist = airplay::bplist::decode(bytesOf(r.rx.last("SETUP")->body));
+        const auto& st = plist->find("streams")->arr.front();
+        CHECK(st.find("audioFormat")->asInt() == 0x40000 && st.find("ct")->asInt() == 2
+              && st.find("spf")->asInt() == 352,
+              "preferRawPcm=false negotiates standard ALAC (0x40000, ct=2, spf=352)");
+        r.sender->stop();
+    }
+    {
+        // レシーバーがネイティブPCM+短縮spfのSETUPを400で拒否したら、1回の再試行でALAC+spf=352へフォールバックする
+        Rig r;
+        r.rx.infoAudioStreamMask = 0x01440800;
+        r.rx.setupRejectCode = 400;
+        r.sender->setPresentationLatencyMs(50);
+        REQUIRE(r.sender->setAudioPacketFrames(88), "88-frame configured before fallback test");
+        runAp2Handshake(r, FakeReceiver::Mode::Ap2Transient, RaopDeviceInfo::Auth::HapTransient);
+        REQUIRE(r.launchedOk && *r.launchedOk, "fallback retry succeeds");
+        CHECK(r.rx.streamSetups == 2 && !r.sender->usingRawPcm() && r.sender->latencyCompatibilityFallback(),
+              "single retry falls back to ALAC compatibility profile");
+        auto plist = airplay::bplist::decode(bytesOf(r.rx.last("SETUP")->body));
+        const auto& st = plist->find("streams")->arr.front();
+        CHECK(st.find("audioFormat")->asInt() == 0x40000 && st.find("ct")->asInt() == 2
+              && st.find("spf")->asInt() == 352 && st.find("latencyMin")->asInt() == 11025,
+              "fallback SETUP uses ALAC, spf=352, latencyMin=11025");
+        r.sender->stop();
+    }
+}
+
 } // namespace
 
 int main() {
@@ -2143,6 +2252,7 @@ int main() {
     testZeroReserveStaleSilence();
     testDeferredCaptureStart();
     testCompressedAp2Audio();
+    testNativeRawPcmAndFallback();
     testFrameClockPacing();
     testLocalHandoffLead();
     testAdaptiveReserve();

@@ -45,6 +45,7 @@ struct Engine {
     // リアルタイム音声スレッド上での毎秒の文字列生成（ヒープ確保）を避けるため、PODスナップショットのみ保持する
     struct StatisticsSnapshot {
         bool valid = false;
+        bool rawPcm = false;
         uint32_t packetFrames = 0;
         size_t queueFrames = 0;
         jint timing[8] = {0, 0, -1, 0, 0, 0, -1, 0};
@@ -73,6 +74,7 @@ std::string formatStatistics(const Engine::StatisticsSnapshot& s) {
     std::string out;
     out.reserve(1024);
     out += "packetFrames=" + std::to_string(s.packetFrames)
+        + " rawPcm=" + std::to_string(s.rawPcm ? 1 : 0)
         + " queueFrames=" + std::to_string(s.queueFrames)
         + " requestedLatencyMs=" + std::to_string(s.timing[0])
         + " targetLatencyMs=" + std::to_string(s.timing[1])
@@ -142,7 +144,7 @@ void closeEngine() {
 
 extern "C" JNIEXPORT void JNICALL
 Java_net_ryuya_1dev_homepodbridge_NativeSender_start(JNIEnv* env, jclass, jstring host,
-        jint port, jstring name, jstring deviceId, jstring identity, jint volumeLimit, jint bufferMs, jint latencyMs, jboolean independentTiming, jint receiverMinimumMs, jint receiverMaximumMs, jint packetFrames, jboolean compressedAudio, jboolean adaptiveBuffer, jboolean networkPriority, jboolean awaitCapture) {
+        jint port, jstring name, jstring deviceId, jstring identity, jint volumeLimit, jint bufferMs, jint latencyMs, jboolean independentTiming, jint receiverMinimumMs, jint receiverMaximumMs, jint packetFrames, jboolean compressedAudio, jboolean preferRawPcm, jboolean adaptiveBuffer, jboolean networkPriority, jboolean awaitCapture) {
     closeEngine();
     auto engine = std::make_shared<Engine>();
     auto ip = utf(env, host), label = utf(env, name), id = utf(env, deviceId);
@@ -152,7 +154,7 @@ Java_net_ryuya_1dev_homepodbridge_NativeSender_start(JNIEnv* env, jclass, jstrin
         std::lock_guard<std::mutex> lock(engineMutex);
         current = engine;
     }
-    engine->worker = std::thread([engine, ip, label, id, sourceId, port, volumeLimit, bufferMs, latencyMs, independentTiming, receiverMinimumMs, receiverMaximumMs, packetFrames, compressedAudio, adaptiveBuffer, networkPriority, awaitCapture] {
+    engine->worker = std::thread([engine, ip, label, id, sourceId, port, volumeLimit, bufferMs, latencyMs, independentTiming, receiverMinimumMs, receiverMaximumMs, packetFrames, compressedAudio, preferRawPcm, adaptiveBuffer, networkPriority, awaitCapture] {
         try {
             // 純粋なC++送信スレッドに専用名を付け、タイマースラックを1nsへ短縮する（root時はSCHED_FIFO昇格対象となる）
             prctl(PR_SET_NAME, "HomePod-TxRT", 0, 0, 0);
@@ -190,6 +192,7 @@ Java_net_ryuya_1dev_homepodbridge_NativeSender_start(JNIEnv* env, jclass, jstrin
             if (!sender.setAudioPacketFrames(static_cast<uint32_t>(packetFrames)))
                 throw std::invalid_argument("Unsupported audio packet size");
             sender.setCompressedAudio(compressedAudio == JNI_TRUE);
+            sender.setPreferRawPcm(preferRawPcm == JNI_TRUE);
             sender.setVolumePolicy(0, std::max(0, std::min(100, static_cast<int>(volumeLimit))));
             sender.setStreamBeforeRecord(false);
             fxchain::RaopIdentity source;
@@ -203,7 +206,7 @@ Java_net_ryuya_1dev_homepodbridge_NativeSender_start(JNIEnv* env, jclass, jstrin
             sender.setPresentationLatencyMs(static_cast<uint32_t>(std::clamp(static_cast<int>(latencyMs), 10, 2000)));
             if (independentTiming == JNI_TRUE)
                 sender.setReceiverLatencyRangeMs(
-                    static_cast<uint32_t>(std::clamp(static_cast<int>(receiverMinimumMs), 10, 2000)),
+                    static_cast<uint32_t>(std::clamp(static_cast<int>(receiverMinimumMs), 0, 2000)),
                     static_cast<uint32_t>(std::clamp(static_cast<int>(receiverMaximumMs), 10, 2000)));
             sender.setAuth(fxchain::RaopDeviceInfo::Auth::HapTransient, true, id, {}, {});
             sender.start(ip, static_cast<uint16_t>(port), label);
@@ -266,6 +269,7 @@ Java_net_ryuya_1dev_homepodbridge_NativeSender_start(JNIEnv* env, jclass, jstrin
                     engine->network[16]=jlong(sender.missingResendPackets());
                     auto& snap = engine->statsSnapshot;
                     snap.valid = true;
+                    snap.rawPcm = sender.usingRawPcm();
                     snap.packetFrames = sender.audioPacketFrames();
                     snap.queueFrames = engine->ring.availableRead() / 2;
                     std::copy(std::begin(engine->timing), std::end(engine->timing), snap.timing);

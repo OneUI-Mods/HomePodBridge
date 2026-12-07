@@ -96,6 +96,10 @@ struct RaopAp2State {
     // AP2 SETUP bookkeeping.
     std::string sessionUuid;   // uppercase UUID v4, like QUuid::toString().toUpper()
     uint16_t    eventPort = 0;
+    // GET /info の supportedFormats.audioStream に PCM/44100/16/2 (0x800) が含まれるか
+    bool        receiverSupportsRawPcm = false;
+    // 今回のストリーム SETUP でネイティブ非圧縮 PCM (ct=1, audioFormat=0x800) を使用するか
+    bool        useRawPcm = false;
 };
 
 namespace {
@@ -1466,10 +1470,8 @@ void RaopSender::onPairingResponse_(int code, const Headers& headers, const std:
         afterAuthOk_();
         break;
     case PairStage::Ap2Info:
-        // GET /info acknowledged (device-capability plist; we don't need its
-        // contents for realtime audio), proceed to the session SETUP.
-        info_("Cast: AirPlay 2 GET /info ok, starting SETUP");
-        sendAp2SetupSession_();
+        // GET /info の対応フォーマットを解析し、ネイティブ PCM (0x800) の可否を判定してから session SETUP へ進む
+        handleAp2Info_(body);
         break;
     case PairStage::Ap2Session: handleAp2SetupSession_(body); break;
     case PairStage::Ap2Stream: handleAp2SetupStream_(body); break;
@@ -1855,6 +1857,48 @@ void RaopSender::sendAp2Info_() {
     sendAp2Rtsp_("GET", "/info", {}, {});
 }
 
+void RaopSender::handleAp2Info_(const std::string& body) {
+    using namespace airplay::bplist;
+    bool supportsPcm = false;
+    uint64_t audioStreamMask = 0;
+    if (!body.empty()) {
+        auto root = decode(toBytes(body));
+        if (root) {
+            // HomePod OS / 現代の AirPlayReceiver は supportedFormats.audioStream にビットマスクを返す
+            // 0x800 = PCM/44100/16/2 (ct=1)
+            if (const auto* sf = root->find("supportedFormats"); sf && sf->type == Value::Type::Dict) {
+                if (const auto* as = sf->find("audioStream"); as && as->type == Value::Type::Int) {
+                    audioStreamMask = static_cast<uint64_t>(as->i);
+                    supportsPcm = (audioStreamMask & 0x800ULL) != 0;
+                }
+            }
+            // 旧世代レシーバー向けの audioFormats 配列もフォールバック確認する
+            if (!supportsPcm) {
+                if (const auto* af = root->find("audioFormats"); af && af->type == Value::Type::Arr) {
+                    for (const auto& entry : af->arr) {
+                        if (entry.type != Value::Type::Dict) continue;
+                        const auto* typeVal = entry.find("type");
+                        if (!typeVal || typeVal->asInt(-1) != 0x60) continue;
+                        const auto* inFmt = entry.find("audioInputFormats");
+                        const auto* outFmt = entry.find("audioOutputFormats");
+                        const uint64_t mask = static_cast<uint64_t>(inFmt ? inFmt->asInt(0) : 0)
+                            | static_cast<uint64_t>(outFmt ? outFmt->asInt(0) : 0);
+                        if ((mask & 0x800ULL) != 0) {
+                            audioStreamMask = mask;
+                            supportsPcm = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    ap2_->receiverSupportsRawPcm = supportsPcm;
+    info_("Cast: AirPlay 2 GET /info ok, audioStreamMask={} rawPcm={}, starting SETUP",
+          audioStreamMask, supportsPcm);
+    sendAp2SetupSession_();
+}
+
 void RaopSender::sendAp2SetupSession_() {
     using namespace airplay::bplist;
     // Session-level SETUP: timing over NTP (no PTP/nqptp), event channel.
@@ -1939,22 +1983,35 @@ void RaopSender::sendAp2SetupStream_() {
     ap2_->audioNonce = 0;
     ap2_->encryptAudio = true;
 
+    // 非圧縮かつネイティブPCM優先設定で、レシーバーが /info で PCM/44100/16/2 (0x800) を広告している場合は、
+    // AirPlayReceiver の AudioConverter を完全バイパスできるネイティブ PCM (ct=1) 経路を使う。
+    // ネイティブ PCM は ALAC マジッククッキーを持たないため実パケット長 (44/88/352) を spf に一致させられる。
+    // 一方 ALAC (ct=2) ではエンコーダの最大フレーム長 352 とマジッククッキーを一致させる必要がある。
+    const bool wantRawPcm = preferRawPcm_ && !alacEncoder_ && ap2_->receiverSupportsRawPcm && !latencyCompatibilityFallback_;
+    ap2_->useRawPcm = wantRawPcm;
+    const uint32_t setupSpf = (wantRawPcm && shortAudioPackets_) ? shortPacketFrames_ : 352u;
+
     Dict stream;
-    // #90, the realtime stream (type 0x60) is HARDCODED to ALAC on the
-    // receiver (shairport-sync rtsp.c: type 96 -> ast_apple_lossless, ct is
-    // ignored). We therefore ALAC-encode each packet (see encodeAlacFrame_).
-    stream.emplace_back("audioFormat", Value::integer(0x40000));  // ALAC/44100/16/2
-    stream.emplace_back("audioMode", Value::str("default"));
-    stream.emplace_back("controlPort", Value::integer(localControlPort_));
-    stream.emplace_back("dataPort", Value::integer(localAudioPort_));
-    stream.emplace_back("ct", Value::integer(2));        // ALAC
+    if (wantRawPcm) {
+        stream.emplace_back("audioFormat", Value::integer(0x800));   // PCM/44100/16/2
+        stream.emplace_back("audioMode", Value::str("default"));
+        stream.emplace_back("controlPort", Value::integer(localControlPort_));
+        stream.emplace_back("dataPort", Value::integer(localAudioPort_));
+        stream.emplace_back("ct", Value::integer(1));                // Raw PCM (big-endian L16)
+    } else {
+        stream.emplace_back("audioFormat", Value::integer(0x40000)); // ALAC/44100/16/2
+        stream.emplace_back("audioMode", Value::str("default"));
+        stream.emplace_back("controlPort", Value::integer(localControlPort_));
+        stream.emplace_back("dataPort", Value::integer(localAudioPort_));
+        stream.emplace_back("ct", Value::integer(2));                // ALAC
+    }
     stream.emplace_back("isMedia", Value::boolean(true));
     stream.emplace_back("latencyMax", Value::integer(advertisedReceiverMaximumFrames()));
     stream.emplace_back("latencyMin", Value::integer(advertisedReceiverMinimumFrames()));
     stream.emplace_back("shk", Value::bytes(ap2_->audioKey));
-    stream.emplace_back("spf", Value::integer(352));     // samples per frame
+    stream.emplace_back("spf", Value::integer(setupSpf));            // samples per frame
     stream.emplace_back("sr", Value::integer(44100));
-    stream.emplace_back("type", Value::integer(0x60));   // realtime
+    stream.emplace_back("type", Value::integer(0x60));               // realtime
     stream.emplace_back("supportsDynamicStreamID", Value::boolean(false));
     // owntone/pyatv: streamConnectionID is the numeric RTSP session id (uint),
     // not a separate random string.
@@ -2013,7 +2070,8 @@ void RaopSender::handleAp2SetupStream_(const std::string& body) {
     backlog_.assign(shortAudioPackets_ ? (packetFrames_ == 44 ? 8192 : 4096) : kBacklogSize, {});
     backlogSeq_.assign(backlog_.size(), -1);
     if (adaptiveInputBuffer_) inputBufferFrames_ = 352;
-    info_("Cast: audio packetFrames={} partialAlac={}", packetFrames_, shortAudioPackets_);
+    info_("Cast: audio packetFrames={} rawPcm={} partialAlac={}",
+          packetFrames_, ap2_->useRawPcm, shortAudioPackets_ && !ap2_->useRawPcm);
     timingPort_ = serverPort_;   // NTP timing rides the same host
     info_("Cast: AirPlay 2 stream SETUP ok, dataPort={} controlPort={}",
           serverPort_, controlPort_);
@@ -2103,6 +2161,10 @@ void RaopSender::setCompressedAudio(bool enabled) {
     alacEncoder_ = enabled ? std::make_unique<LosslessAlacEncoder>() : nullptr;
 }
 
+bool RaopSender::usingRawPcm() const {
+    return ap2_ && ap2_->useRawPcm;
+}
+
 void RaopSender::sendAudioPacket_() {
     int16_t frames[kMaximumFramesPerPacket * kChannels];
     const size_t payloadBytes = size_t(packetFrames_) * kChannels * 2;
@@ -2126,12 +2188,25 @@ void RaopSender::sendAudioPacket_() {
 
     if (ap2_ && ap2_->encryptAudio) {
         const auto begin = Clock::now();
-        bool encoded = false;
-        if (alacEncoder_) {
-            encoded = alacEncoder_->encodeInto(frames, packetFrames_, txPayloadBuf_)
-                && txPayloadBuf_.size() <= payloadBytes + 8;
+        if (ap2_->useRawPcm) {
+            // AirPlayReceiver (ct=1, audioFormat=0x800) はビッグエンディアン16bit PCMを
+            // 復号後にインプレース Swap16Mem するだけなので、ALACフレーム化なしで直接詰める。
+            txPayloadBuf_.resize(payloadBytes);
+            auto* out = reinterpret_cast<uint8_t*>(txPayloadBuf_.data());
+            const size_t sampleCount = size_t(packetFrames_) * kChannels;
+            for (size_t i = 0; i < sampleCount; ++i) {
+                const uint16_t s = static_cast<uint16_t>(frames[i]);
+                out[i * 2]     = uint8_t(s >> 8);
+                out[i * 2 + 1] = uint8_t(s & 0xFFu);
+            }
+        } else {
+            bool encoded = false;
+            if (alacEncoder_) {
+                encoded = alacEncoder_->encodeInto(frames, packetFrames_, txPayloadBuf_)
+                    && txPayloadBuf_.size() <= payloadBytes + 8;
+            }
+            if (!encoded) encodeAlacFrameInto_(frames, int(packetFrames_), txPayloadBuf_);
         }
-        if (!encoded) encodeAlacFrameInto_(frames, int(packetFrames_), txPayloadBuf_);
         maximumEncodeMicros_ = std::max(maximumEncodeMicros_, static_cast<uint64_t>(
             std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - begin).count()));
         rawAudioBytes_ += payloadBytes;

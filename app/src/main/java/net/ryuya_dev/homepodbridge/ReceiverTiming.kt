@@ -22,7 +22,7 @@ class ReceiverTiming(
         var minimumMs: Int = minimumMs
         var maximumMs: Int = maximumMs
         var presentationMs: Int = presentationMs
-        minimumMs = ReceiverTiming.clamp(minimumMs)
+        minimumMs = ReceiverTiming.clampMinimum(minimumMs)
         maximumMs = max(minimumMs, ReceiverTiming.clamp(maximumMs))
         presentationMs = ReceiverTiming.clamp(presentationMs)
 
@@ -35,7 +35,18 @@ class ReceiverTiming(
     companion object {
         @JvmStatic
         fun linked(targetMs: Int): ReceiverTiming? {
-            return ReceiverTiming(false, min(targetMs, 250), targetMs, targetMs)
+            // AirPlayReceiver は latencyMin >= プラットフォーム遅延 時に待機時間を二重加算する。
+            // Apple標準(APSAudioLatencyMinForSystemAudioMs == 0)に合わせて連動時は0msを要求する。
+            return ReceiverTiming(false, 0, targetMs, targetMs)
+        }
+
+        @JvmStatic
+        private fun clampMinimum(value: Int): Int {
+            return BufferLimits.clamp(
+                value,
+                BufferLimits.RECEIVER_MINIMUM_MIN_MS,
+                BufferLimits.TIMING_MAX_MS,
+            )
         }
 
         @JvmStatic

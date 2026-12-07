@@ -51,6 +51,7 @@
     <string name="mode_description">選択アプリはメディア出力で選んだアプリ、端末全体は複数アプリの再生音や通知音を転送します。マイクと通話音声は対象外です。変更すると音量0%で再接続します。</string>
     <string name="buffer_settings">遅延とバッファ</string>
     <string name="low_latency_mode">低遅延モード</string>
+    <string name="ultra_low_latency_mode">超低遅延モード（極限）</string>
     <string name="tab_connection">接続</string>
     <string name="tab_audio">音声</string>
     <string name="tab_tuning">調整</string>
@@ -164,14 +165,17 @@
     <string name="profile_choose">再生プロファイルを選択</string>
     <string name="profile_balanced">標準</string>
     <string name="profile_manual">完全マニュアル</string>
-    <string name="profiles_description">プロファイルを1つ選びます。低遅延はスマホの専用経路、高音質は再生の安定性を優先します。個別の数値指定は完全マニュアルにまとめています。</string>
+    <string name="profiles_description">プロファイルを1つ選びます。低遅延は専用経路＋88フレーム・50 ms、超低遅延は44フレーム(1 ms)・ネイティブPCM・最小待機0 ms・再生目標44 ms・Wi-Fi優先まで全項目を極限まで切り詰めます。高音質は安定性重視、個別指定は完全マニュアルにまとめています。</string>
+    <string name="transfer_format_choose">転送形式を切り替え</string>
+    <string name="transfer_format_description">低遅延ネイティブPCM（ct=1）はHomePod側のALACデコーダをバイパスします（非対応機では自動でALACへフォールバック）。通常ALACは標準のAirPlay 2経路、可逆圧縮ALACはデータ量を削減します。変更時は音量0%で再接続します。</string>
     <string name="manual_settings">マニュアル設定</string>
     <string name="manual_description">変更可能な値をここで指定します。適用すると完全マニュアルへ切り替え、一度だけ再接続します。マニュアル中はプリセットによる数値の上書きや自動バッファー調整を行いません。</string>
     <string name="manual_backend">取り込み経路：%1$s</string>
     <string name="manual_backend_standard">標準</string>
     <string name="manual_backend_dedicated">専用（root）</string>
     <string name="manual_encoding">転送形式：%1$s</string>
-    <string name="manual_encoding_pcm">非圧縮PCM</string>
+    <string name="manual_encoding_pcm">低遅延ネイティブPCM</string>
+    <string name="manual_encoding_alac_uncompressed">通常ALAC（非圧縮）</string>
     <string name="manual_encoding_alac">可逆圧縮ALAC</string>
     <string name="manual_send_buffer">送信前バッファー（ms）</string>
     <string name="manual_capture_block">標準経路の取り込み単位（ms）</string>
@@ -186,7 +190,7 @@
     <string name="manual_standard_buffer_help">0：無効。対応する目標値：928、1856。</string>
     <string name="manual_packet">1パケットのフレーム数</string>
     <string name="manual_packet_help">44（1.00 ms）、88（2.00 ms）、352（7.98 ms）。標準・代替経路は352を使用します。小さいほど通信とCPUの負荷が増え、受信機によって対応が異なります。</string>
-    <string name="manual_receiver">受信機のタイミングはスマホ側のバッファーと独立しています。3項目とも10～2000 msです。</string>
+    <string name="manual_receiver">受信機のタイミングはスマホ側のバッファーと独立しています。最小待機は0～2000 ms（二重加算を防ぐため0 ms推奨）、最大待機と再生オフセットは10～2000 msです。</string>
     <string name="manual_integer_range">範囲：%1$d～%2$d</string>
     <string name="manual_invalid">表示された範囲内の正しい値を入力してください。</string>
     <string name="capture_backend_period">専用取り込み動作中・ミキサー周期 %1$.2f ms</string>
