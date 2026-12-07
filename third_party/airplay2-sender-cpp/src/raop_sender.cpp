@@ -115,19 +115,6 @@ constexpr size_t   kInBufMaxFrames  = 8192;
 
 using Bytes = airplay::Bytes;
 
-// Big-endian appenders (RTP family is network byte order throughout).
-// b8 takes a runtime uint8_t so high-bit protocol constants (0x80/0xD4/...)
-// don't trip MSVC C4310 (constant-value truncation in a char cast).
-// std::string is the byte buffer here exactly like QByteArray was.
-void b8(std::string& out, uint8_t v) { out += char(v); }
-void be16(std::string& out, uint16_t v) {
-    out += char(v >> 8); out += char(v & 0xFF);
-}
-void be32(std::string& out, uint32_t v) {
-    out += char(v >> 24); out += char((v >> 16) & 0xFF);
-    out += char((v >> 8) & 0xFF); out += char(v & 0xFF);
-}
-
 // pyatv timing.py, NTP <-> RTP-timestamp conversion.
 uint64_t ntp2ts(uint64_t ntp, uint32_t rate) {
     return ((ntp >> 16) * rate) >> 16;
@@ -2139,8 +2126,8 @@ void RaopSender::sendAudioPacket_() {
         const auto begin = Clock::now();
         bool encoded = false;
         if (alacEncoder_) {
-            txPayloadBuf_ = alacEncoder_->encode(frames, packetFrames_);
-            encoded = !txPayloadBuf_.empty() && txPayloadBuf_.size() <= payloadBytes + 8;
+            encoded = alacEncoder_->encodeInto(frames, packetFrames_, txPayloadBuf_)
+                && txPayloadBuf_.size() <= payloadBytes + 8;
         }
         if (!encoded) encodeAlacFrameInto_(frames, int(packetFrames_), txPayloadBuf_);
         maximumEncodeMicros_ = std::max(maximumEncodeMicros_, static_cast<uint64_t>(
@@ -2315,16 +2302,24 @@ void RaopSender::sendSyncPacket_(bool first) {
     // `now_without_latency` is where the receiver should be PLAYING.
     const uint64_t curNtp = ts2ntp(startTs_ + framesSent_, kRaopRate);
     const uint32_t now = rtptime32_();
-    std::string pkt;
-    pkt.reserve(20);
-    b8(pkt, first ? 0x90 : 0x80);   // marker on the first sync
-    b8(pkt, 0xD4);                  // type 0x54 | 0x80
-    be16(pkt, 0x0007);
-    be32(pkt, now - latency_);
-    be32(pkt, uint32_t(curNtp >> 32));
-    be32(pkt, uint32_t(curNtp & 0xFFFFFFFFULL));
-    be32(pkt, now);
-    io_.udpSend(RaopUdp::Control, RaopEndpoint{hostIp_, controlPort_}, spanOf(pkt));
+    const uint32_t playTime = now - latency_;
+    const uint32_t ntpHi = uint32_t(curNtp >> 32);
+    const uint32_t ntpLo = uint32_t(curNtp & 0xFFFFFFFFULL);
+    // 20バイト同期パケットをスタック配列で直接組み立て、ヒープ確保を避ける
+    const uint8_t pkt[20] = {
+        uint8_t(first ? 0x90u : 0x80u), // 初回同期のみマーカーを立てる
+        0xD4u,                          // type 0x54 | 0x80
+        0x00u, 0x07u,
+        uint8_t(playTime >> 24), uint8_t((playTime >> 16) & 0xFFu),
+        uint8_t((playTime >> 8) & 0xFFu), uint8_t(playTime & 0xFFu),
+        uint8_t(ntpHi >> 24), uint8_t((ntpHi >> 16) & 0xFFu),
+        uint8_t((ntpHi >> 8) & 0xFFu), uint8_t(ntpHi & 0xFFu),
+        uint8_t(ntpLo >> 24), uint8_t((ntpLo >> 16) & 0xFFu),
+        uint8_t((ntpLo >> 8) & 0xFFu), uint8_t(ntpLo & 0xFFu),
+        uint8_t(now >> 24), uint8_t((now >> 16) & 0xFFu),
+        uint8_t((now >> 8) & 0xFFu), uint8_t(now & 0xFFu),
+    };
+    io_.udpSend(RaopUdp::Control, RaopEndpoint{hostIp_, controlPort_}, pkt);
 }
 
 void RaopSender::onControlDatagram_(std::span<const uint8_t> dg, const RaopEndpoint& from) {
@@ -2339,37 +2334,39 @@ void RaopSender::onControlDatagram_(std::span<const uint8_t> dg, const RaopEndpo
         const uint16_t s = uint16_t(lostSeq + i);
         const int slot = s & (backlog_.size() - 1);
         if (backlogSeq_[slot] != s) {++missingResendPackets_;continue;} // aged out of backlog
-        // pyatv: 0x80 0xD6 + original seq + the FULL original packet.
-        std::string resp;
-        resp.reserve(4 + backlog_[slot].size());
-        b8(resp, 0x80);
-        b8(resp, 0xD6);
-        be16(resp, s);
-        resp += backlog_[slot];
-        io_.udpSend(RaopUdp::Control, from, spanOf(resp));
+        // 再利用バッファへ直接コピーして再送時のヒープ確保を排除する
+        const std::string& orig = backlog_[slot];
+        txRetransmitBuf_.resize(4 + orig.size());
+        auto* dst = reinterpret_cast<uint8_t*>(txRetransmitBuf_.data());
+        dst[0] = 0x80u;
+        dst[1] = 0xD6u;
+        dst[2] = uint8_t(s >> 8);
+        dst[3] = uint8_t(s & 0xFFu);
+        std::memcpy(dst + 4, orig.data(), orig.size());
+        io_.udpSend(RaopUdp::Control, from, spanOf(txRetransmitBuf_));
         ++servedResendPackets_;
     }
 }
 
 void RaopSender::onTimingDatagram_(std::span<const uint8_t> dg, const RaopEndpoint& from) {
     if (dg.size() < 32) return;   // TimingPacket is 32 bytes
-    info_("Cast: timing request received");
-    // pyatv TimingServer.datagram_received: echo the request's
-    // sendtime as our reftime; receive + send time = NTP "now"
-    // (one wall-clock read is plenty at this precision).
+    // NTP時刻同期ジッタを最小化するため、ログやヒープ確保を一切挟まず即座に時刻取得・返信する
     const uint64_t now = ntpNow_();
-    std::string resp;
-    resp.reserve(32);
-    resp += char(dg[0]);                 // proto byte echoed
-    b8(resp, 0xD3);                      // type 0x53 | 0x80
-    be16(resp, 0x0007);
-    be32(resp, 0);                       // padding
-    resp.append(reinterpret_cast<const char*>(dg.data()) + 24, 8);   // reftime = request sendtime
-    be32(resp, uint32_t(now >> 32));     // recvtime
-    be32(resp, uint32_t(now & 0xFFFFFFFFULL));
-    be32(resp, uint32_t(now >> 32));     // sendtime
-    be32(resp, uint32_t(now & 0xFFFFFFFFULL));
-    io_.udpSend(RaopUdp::Timing, from, spanOf(resp));
+    const uint32_t hi = uint32_t(now >> 32);
+    const uint32_t lo = uint32_t(now & 0xFFFFFFFFULL);
+    uint8_t resp[32];
+    resp[0] = dg[0];                 // プロトコルバイトをそのままエコー
+    resp[1] = 0xD3u;                 // type 0x53 | 0x80
+    resp[2] = 0x00u;
+    resp[3] = 0x07u;
+    resp[4] = 0; resp[5] = 0; resp[6] = 0; resp[7] = 0;
+    std::memcpy(resp + 8, dg.data() + 24, 8); // reftime = リクエスト側のsendtime
+    resp[16] = uint8_t(hi >> 24); resp[17] = uint8_t((hi >> 16) & 0xFFu);
+    resp[18] = uint8_t((hi >> 8) & 0xFFu); resp[19] = uint8_t(hi & 0xFFu);
+    resp[20] = uint8_t(lo >> 24); resp[21] = uint8_t((lo >> 16) & 0xFFu);
+    resp[22] = uint8_t((lo >> 8) & 0xFFu); resp[23] = uint8_t(lo & 0xFFu);
+    std::memcpy(resp + 24, resp + 16, 8); // sendtime = recvtime
+    io_.udpSend(RaopUdp::Timing, from, resp);
 }
 
 } // namespace fxchain

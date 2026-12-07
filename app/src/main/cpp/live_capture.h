@@ -32,7 +32,8 @@ inline hp_live_result hp_live_capture(std::array<hp_mapped_queue,3>& q,bool zero
         }
     };
     while(true) {
-        if(!hp_capture_owner_alive(owner_control)) {r.error=11;break;}
+        // 毎0.5msサイクルでpoll()を叩かず16サイクル(約8ms)ごとに間引いてシステムコール負荷を約94%削減する。
+        if((r.cycles & 15)==0 && !hp_capture_owner_alive(owner_control)) {r.error=11;break;}
         auto offset=std::chrono::seconds(r.sent/44100)
             +std::chrono::nanoseconds((r.sent%44100)*1000000000/44100);
         std::this_thread::sleep_until(begin+offset);
@@ -44,8 +45,9 @@ inline hp_live_result hp_live_capture(std::array<hp_mapped_queue,3>& q,bool zero
         if(short_period && last_produced>0 && reply.observable.frames-r.captured<frames
             && std::chrono::steady_clock::now()-last_production<recent_production) {
             auto grace=std::chrono::steady_clock::now()+production_grace;
+            uint32_t grace_polls=0;
             while(reply.observable.frames-r.captured<frames && std::chrono::steady_clock::now()<grace) {
-                if(!hp_capture_owner_alive(owner_control)){r.error=11;break;}
+                if((grace_polls++ & 7)==0 && !hp_capture_owner_alive(owner_control)){r.error=11;break;}
                 std::this_thread::sleep_for(std::chrono::microseconds(100));
                 ++r.status_queries;
                 if(!hp_input_position(q[0],q[1],&reply)){r.error=7;break;}

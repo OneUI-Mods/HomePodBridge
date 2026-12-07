@@ -394,11 +394,6 @@ void RaopLoop::udpSend(RaopUdp which, const RaopEndpoint& to, std::span<const ui
         u.hasCachedAddr = true;
     }
     const sockaddr_in& addr = u.cachedAddr;
-#if defined(__linux__)
-    // Some vendor paths do not wake poll for timestamp-only error-queue records.
-    // Also drain on the existing 1-in-16 audio cadence, without extra packets or busy polling.
-    if(which==RaopUdp::Audio && u.tx.active && u.sends%16==0)u.tx.drain(u.fd);
-#endif
     const auto begin=std::chrono::steady_clock::now();
 #if defined(__linux__)
     const auto sent=which==RaopUdp::Audio
@@ -411,6 +406,10 @@ void RaopLoop::udpSend(RaopUdp which, const RaopEndpoint& to, std::span<const ui
     ++u.sends;if(sent<0 || size_t(sent)!=bytes.size())++u.errors;
     const auto micros=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-begin).count();
     u.maximumSendUs=std::max(u.maximumSendUs,static_cast<uint64_t>(micros));
+#if defined(__linux__)
+    // 音声パケット送出を遅らせないよう、エラーキューのタイムスタンプ回収は送信完了後に16パケット周期で行う。
+    if(which==RaopUdp::Audio && u.tx.active && (u.sends & 15)==0)u.tx.drain(u.fd);
+#endif
 }
 
 void RaopLoop::udpClose(RaopUdp which) {

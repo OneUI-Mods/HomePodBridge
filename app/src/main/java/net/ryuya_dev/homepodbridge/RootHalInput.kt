@@ -173,9 +173,10 @@ private constructor(
                 val poll = StructPollfd()
                 poll.fd = server.getFileDescriptor()
                 poll.events = OsConstants.POLLIN.toShort()
+                val polls = arrayOf<StructPollfd?>(poll)
                 val deadline: Long = System.nanoTime() + TimeUnit.SECONDS.toNanos(8)
                 while (System.nanoTime() < deadline && process!!.isAlive()) {
-                    Os.poll(arrayOf<StructPollfd?>(poll), 100)
+                    Os.poll(polls, 100)
                     if ((poll.revents.toInt() and OsConstants.POLLIN) != 0) break
                 }
                 if ((poll.revents.toInt() and OsConstants.POLLIN) == 0)

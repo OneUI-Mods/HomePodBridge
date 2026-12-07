@@ -471,6 +471,7 @@ private:
     // ホットパスでの毎パケットヒープ確保を排除するための再利用バッファ
     std::string txPayloadBuf_;
     std::string txPacketBuf_;
+    std::string txRetransmitBuf_;
 
     uint64_t metadataResponses_ = 0;
     int metadataResponseCode_ = 0;

@@ -31,6 +31,9 @@ object SystemRouteTransfer {
     fun readyForHotReload(): Boolean = selections.isEmpty() && stops.isEmpty() && calls.get() == 0
 
     private val calls = java.util.concurrent.atomic.AtomicInteger()
+    // 毎回HandlerやThreadを生成せず、共有Main Handlerとアイドル時自動終了Executorを再利用する
+    private val mainHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
+    private val controlExecutor = BackgroundExecutors.serial("HomePod-route", daemon = true, idleMillis = 10_000L)
 
     @JvmStatic
     fun install(manager: Class<*>) {
@@ -58,11 +61,10 @@ object SystemRouteTransfer {
                                 args,
                                 Runnable { SystemRouteTransfer.fail(source, pending) },
                             )
-                            Handler(Looper.getMainLooper())
-                                .postDelayed(
-                                    Runnable { SystemRouteTransfer.fail(source, pending) },
-                                    26000,
-                                )
+                            mainHandler.postDelayed(
+                                Runnable { SystemRouteTransfer.fail(source, pending) },
+                                26000,
+                            )
                             param.setResult(null)
                         } else if (SystemRouteTransfer.isBridgeSession(old)) {
                             val local =
@@ -209,19 +211,18 @@ object SystemRouteTransfer {
     @JvmStatic
     private fun control(method: String?, args: Bundle?, failure: Runnable) {
         calls.incrementAndGet()
-        val thread = Thread({
-            try {
-                val result = context!!.contentResolver.call(
-                    Uri.parse("content://" + RootProtocol.AUTHORITY), method!!, null, args)
-                if (result == null || !result.getBoolean("accepted")) failure.run()
-            } catch (error: Exception) {
-                failure.run()
-            } finally {
-                calls.decrementAndGet()
-            }
-        }, "HomePod-route")
         try {
-            thread.start()
+            controlExecutor.execute {
+                try {
+                    val result = context!!.contentResolver.call(
+                        Uri.parse("content://" + RootProtocol.AUTHORITY), method!!, null, args)
+                    if (result == null || !result.getBoolean("accepted")) failure.run()
+                } catch (error: Exception) {
+                    failure.run()
+                } finally {
+                    calls.decrementAndGet()
+                }
+            }
         } catch (error: Throwable) {
             calls.decrementAndGet()
             failure.run()

@@ -70,5 +70,19 @@ int main() {
         std::printf("ALAC partial: %u frames, 600 exact round trips, average %llu us/packet\n",count,(unsigned long long)(duration/600));
     }
     if(!encoder.encode(nullptr,88).empty() || !encoder.encode(std::array<int16_t,704>{}.data(),87).empty()) return 8;
+    // encodeInto() が既存バッファを再利用しつつ同一状態のencode()と完全一致するバイト列を返すことを検証
+    fxchain::LosslessAlacEncoder encoderInto;
+    fxchain::LosslessAlacEncoder encoderCopy;
+    std::string reused;
+    reused.reserve(2048);
+    const auto* initialPtr = reused.data();
+    std::array<int16_t, 704> sample{};
+    for (size_t i = 0; i < sample.size(); ++i) sample[i] = static_cast<int16_t>(i * 73 - 10000);
+    for (uint32_t count : {44u, 88u, 352u}) {
+        if (!encoderInto.encodeInto(sample.data(), count, reused)) return 9;
+        if (reused != encoderCopy.encode(sample.data(), count)) return 10;
+        if (reused.data() != initialPtr) return 11;
+    }
+    if (encoderInto.encodeInto(nullptr, 88, reused) || !reused.empty()) return 12;
     return 0;
 }

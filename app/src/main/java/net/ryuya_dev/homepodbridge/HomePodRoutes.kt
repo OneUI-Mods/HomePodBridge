@@ -22,9 +22,19 @@ class HomePodRoutes : MediaRoute2ProviderService(), BridgeState.Observer {
     private var sequence: Long = 0
     private var creating: Boolean = false
     private var destroyed: Boolean = false
+    // CaptureService起動完了を固定待機せず即時検知してセッション作成を再開するための保留状態
+    private var pendingCaptureStart: PendingCaptureStart? = null
     private val lastIds: MutableSet<String?> = HashSet<String?>()
     // 最後にnotifyRoutes()へ配信したルート構成を保持し、無変化時の無駄なBinder IPCを抑える
     private var lastPublishedRoutesKey: PublishedRoutesKey? = null
+
+    private data class PendingCaptureStart(
+        val requestId: Long,
+        val packageName: String,
+        val routeId: String,
+        val hints: Bundle?,
+        val timeout: Runnable,
+    )
 
     private data class PublishedRoutesKey(
         val receivers: List<Receiver?>,
@@ -63,6 +73,13 @@ class HomePodRoutes : MediaRoute2ProviderService(), BridgeState.Observer {
 
     override fun changed() {
         if (destroyed || !RootConnector.supportedOnPlatform) return
+        val waiting = pendingCaptureStart
+        if (waiting != null && BridgeState.capture != null) {
+            pendingCaptureStart = null
+            main.removeCallbacks(waiting.timeout)
+            Diagnostics.route(this, "capture ready immediately for request " + waiting.requestId)
+            onCreateSession(waiting.requestId, waiting.packageName, waiting.routeId, waiting.hints)
+        }
         val currentReceivers = BridgeState.receivers ?: emptyList()
         lastIds.clear()
         for (receiver in currentReceivers) lastIds.add(receiver!!.id)
@@ -168,31 +185,45 @@ class HomePodRoutes : MediaRoute2ProviderService(), BridgeState.Observer {
             RootConnector.request(this)
             if (RootConnector.available()) {
                 try {
+                    val previous = pendingCaptureStart
+                    if (previous != null) {
+                        pendingCaptureStart = null
+                        main.removeCallbacks(previous.timeout)
+                        if (previous.requestId != MediaRoute2ProviderService.REQUEST_ID_NONE) {
+                            notifyRequestFailed(
+                                previous.requestId,
+                                MediaRoute2ProviderService.REASON_REJECTED,
+                            )
+                        }
+                    }
                     startForegroundService(
                         Intent(this, CaptureService::class.java).putExtra("system", true)
                     )
-                    main.postDelayed(
-                        Runnable {
-                            Diagnostics.route(
-                                this,
-                                ("capture wait complete destroyed=" +
-                                    destroyed +
-                                    " capture=" +
-                                    (BridgeState.capture != null)),
+                    // CaptureService起動完了はchanged()で即時再開し、タイムアウト時のみ失敗応答を返す
+                    lateinit var start: PendingCaptureStart
+                    val timeout = Runnable {
+                        if (destroyed || pendingCaptureStart !== start) return@Runnable
+                        pendingCaptureStart = null
+                        Diagnostics.route(
+                            this,
+                            ("capture wait complete destroyed=" +
+                                destroyed +
+                                " capture=" +
+                                (BridgeState.capture != null)),
+                        )
+                        if (BridgeState.capture != null) {
+                            onCreateSession(requestId, packageName, routeId, hints)
+                        } else {
+                            notifyRequestFailed(
+                                requestId,
+                                MediaRoute2ProviderService.REASON_REJECTED,
                             )
-                            if (destroyed) return@Runnable
-                            if (BridgeState.capture != null)
-                                onCreateSession(requestId, packageName, routeId, hints)
-                            else {
-                                notifyRequestFailed(
-                                    requestId,
-                                    MediaRoute2ProviderService.REASON_REJECTED,
-                                )
-                                prompt()
-                            }
-                        },
-                        200,
-                    )
+                            prompt()
+                        }
+                    }
+                    start = PendingCaptureStart(requestId, packageName, routeId, hints, timeout)
+                    pendingCaptureStart = start
+                    main.postDelayed(timeout, 250)
                     return
                 } catch (ignored: RuntimeException) {}
             }
@@ -299,6 +330,7 @@ class HomePodRoutes : MediaRoute2ProviderService(), BridgeState.Observer {
     override fun onDestroy() {
         Diagnostics.route(this, "provider destroyed")
         destroyed = true
+        pendingCaptureStart = null
         if (HomePodRoutes.active == this) HomePodRoutes.active = null
         ++sequence
         main.removeCallbacksAndMessages(null)

@@ -30,15 +30,26 @@ struct LosslessAlacEncoder::Impl {
 };
 LosslessAlacEncoder::LosslessAlacEncoder() : impl_(std::make_unique<Impl>()) {}
 LosslessAlacEncoder::~LosslessAlacEncoder() = default;
-std::string LosslessAlacEncoder::encode(const int16_t* samples, uint32_t frames) {
-    if (!samples || (frames != 44 && frames != 88 && frames != 352)) return {};
-    // Keep the negotiated 352-frame cookie. Short packets carry ALAC's explicit sample count.
+bool LosslessAlacEncoder::encodeInto(const int16_t* samples, uint32_t frames, std::string& out) {
+    if (!samples || (frames != 44 && frames != 88 && frames != 352)) {
+        out.clear();
+        return false;
+    }
+    // 交渉済みの352フレームCookieを維持しつつ、短縮パケットは明示サンプル数で符号化する。
     int32_t bytes = static_cast<int32_t>(frames * 4);
     if (impl_->encoder.Encode(impl_->input, impl_->output,
             reinterpret_cast<unsigned char*>(const_cast<int16_t*>(samples)),
-            impl_->buffer.data(), &bytes) != 0 || bytes <= 0 || bytes > 4096)
-        return {};
-    return {reinterpret_cast<char*>(impl_->buffer.data()), static_cast<size_t>(bytes)};
+            impl_->buffer.data(), &bytes) != 0 || bytes <= 0 || bytes > 4096) {
+        out.clear();
+        return false;
+    }
+    out.assign(reinterpret_cast<const char*>(impl_->buffer.data()), static_cast<size_t>(bytes));
+    return true;
+}
+std::string LosslessAlacEncoder::encode(const int16_t* samples, uint32_t frames) {
+    std::string out;
+    if (!encodeInto(samples, frames, out)) return {};
+    return out;
 }
 std::vector<uint8_t> LosslessAlacEncoder::cookie() const {
     uint32_t size = impl_->encoder.GetMagicCookieSize(2);
