@@ -223,7 +223,9 @@ Java_net_ryuya_1dev_homepodbridge_NativeSender_start(JNIEnv* env, jclass, jstrin
                 }
                 const int volume = engine->volume.exchange(-1);
                 if (volume >= 0) sender.setVolume(volume);
-                loop.pump(sender, std::chrono::milliseconds(latencyMs <= 100 ? 2 : 20));
+                // 低遅延・短縮パケット時は最大待機を1msに抑え、音量・開始・タイマー起床のジッタを減らす
+                const int pumpMaxWaitMs = (latencyMs <= 100 || packetFrames < 352) ? 1 : 10;
+                loop.pump(sender, std::chrono::milliseconds(pumpMaxWaitMs));
                 auto now = std::chrono::steady_clock::now();
                 if(sender.transportReady() && !engine->preparedAt.load())
                     engine->preparedAt.store(std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count());

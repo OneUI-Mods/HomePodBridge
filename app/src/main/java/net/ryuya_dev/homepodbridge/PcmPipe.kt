@@ -38,7 +38,13 @@ class PcmPipe(input: ReadableByteChannel, timed: Boolean, clock: LongSupplier, m
         this.halZero = halZero
         this.halMagic = magic
         header = ByteBuffer.allocateDirect(if (halZero) 24 else 16)
-        availableRecord = if (halZero) ByteBuffer.allocateDirect(200) else null
+        // タイミング付きパイプではヘッダとPCM本文を1回のread()システムコールでまとめて読み出せるようにする
+        availableRecord =
+            when {
+                halZero -> ByteBuffer.allocateDirect(200)
+                timed -> ByteBuffer.allocateDirect(4096)
+                else -> null
+            }
         if (availableRecord != null) availableRecord.limit(0)
     }
 

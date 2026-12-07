@@ -603,15 +603,16 @@ class CaptureService : Service() {
                         if (acoustic != null) acoustic.render(pcm, read)
                         zeroProbeFrames += (read / 4).toLong()
                     }
+                    val lowLatencyWait = settings.isLowLatencyTarget()
                     while (
                         !NativeSender.write(pcm, read) &&
                             generation.get() == token &&
                             NativeSender.state() == 2
-                    ) Thread.sleep(2)
+                    ) Thread.sleep(if (lowLatencyWait) 1L else 2L)
                     if (acoustic != null && generation.get() == token && NativeSender.state() == 2)
                         acoustic.accepted()
                 }
-                if (read == 0) Thread.sleep((if (settings.lowLatency) 1 else 5).toLong())
+                if (read == 0) Thread.sleep(if (settings.isLowLatencyTarget()) 1L else 5L)
             }
         } catch (e: Exception) {
             if (!destroyed && generation.get() == token) {

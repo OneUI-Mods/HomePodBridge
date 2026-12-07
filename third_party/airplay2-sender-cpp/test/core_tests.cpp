@@ -1802,8 +1802,8 @@ void testDeferredCaptureStart() {
 }
 
 void testZeroReserveStaleSilence() {
-    g_test = "zero-reserve short streams discard only stale silence";
-    for(uint32_t frames : {44u,88u}) for(bool oldAudio : {false,true}) for(bool reserve : {false,true}) {
+    g_test = "zero-reserve streams discard only stale silence";
+    for(uint32_t frames : {44u,88u,352u}) for(bool oldAudio : {false,true}) for(bool reserve : {false,true}) {
         Rig r;
         REQUIRE(r.sender->setAudioPacketFrames(frames),"short stream configured");
         r.sender->setInputBufferFrames(reserve ? frames : 0);

@@ -65,6 +65,29 @@ std::optional<Bytes> chacha20Poly1305Decrypt(const Bytes& key,
 // audio + control channels (the 4-byte zero pad is added internally).
 Bytes counterNonce8(uint64_t counter);
 
+// 音声パケット送信のホットパス用に鍵スケジュールをセッション単位で事前展開し、
+// ヒープ確保なしで暗号文・認証タグ(16B)・カウンタノンス(8B)を直接書き出すAEADコンテキスト。
+class Chacha20Poly1305Session {
+public:
+    Chacha20Poly1305Session();
+    ~Chacha20Poly1305Session();
+    Chacha20Poly1305Session(const Chacha20Poly1305Session&) = delete;
+    Chacha20Poly1305Session& operator=(const Chacha20Poly1305Session&) = delete;
+
+    void setKey(const Bytes& key32);
+    bool ready() const { return ready_; }
+    // out には plaintextLen + 24 バイト以上が必要（暗号文 + 16Bタグ + 8Bリトルエンディアンノンス）
+    void encryptWithCounter(uint64_t counter,
+                            const uint8_t* aad, size_t aadLen,
+                            const uint8_t* plaintext, size_t plaintextLen,
+                            uint8_t* out);
+
+private:
+    struct Impl;
+    Impl* d_;
+    bool ready_ = false;
+};
+
 // ── X25519 ECDH (Mbed TLS, curve25519) ───────────────────────────────
 struct X25519KeyPair { Bytes pub; Bytes priv; };   // 32 bytes each
 X25519KeyPair x25519Generate();

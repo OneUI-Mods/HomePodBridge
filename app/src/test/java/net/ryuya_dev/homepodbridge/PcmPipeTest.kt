@@ -233,6 +233,29 @@ class PcmPipeTest {
 
     @Test
     @Throws(Exception::class)
+    fun availableStandardTimedPacketNeedsOneChannelReadWithoutWaitingForAnotherPacket() {
+        val raw = PcmPipeTest.timed(PcmPipe.MAGIC, 88, 1000000L, ByteArray(88))!!
+        val reads = intArrayOf(0)
+        val channel: ReadableByteChannel =
+            object : ReadableByteChannel {
+                override fun read(target: ByteBuffer): Int {
+                    if (++reads[0] != 1) throw AssertionError("Blocked for a future record")
+                    target.put(raw)
+                    return raw.size
+                }
+
+                override fun isOpen(): Boolean = true
+
+                override fun close() {}
+            }
+        val pipe = PcmPipe(channel, true, LongSupplier { 1500000L })
+        assertEquals(88, pipe.read(ByteBuffer.allocateDirect(352)))
+        assertEquals(1, reads[0])
+        assertEquals(500, pipe.transitMicros())
+    }
+
+    @Test
+    @Throws(Exception::class)
     fun futureTimestampIsUnknownRatherThanNegativeLatency() {
         val pipe =
             PcmPipe(

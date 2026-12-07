@@ -610,7 +610,7 @@ class SystemAudioBridge(context: Context, modulePath: String?) : Binder() {
                         val writeUs: Long = (writeEnd - readEnd) / 1000
                         maxReadUs = max(maxReadUs, readUs)
                         maxWriteUs = max(maxWriteUs, writeUs)
-                        if (System.nanoTime() >= nextTimestamp) {
+                        if (writeEnd >= nextTimestamp) {
                             // Optional diagnostics must never interrupt capture when a sink lacks
                             // timestamps.
                             try {

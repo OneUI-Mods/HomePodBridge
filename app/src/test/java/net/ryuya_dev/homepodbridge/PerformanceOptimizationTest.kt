@@ -80,4 +80,28 @@ class PerformanceOptimizationTest {
         assertFalse(BridgeState.hasTimingObserver())
         BridgeState.remove(routeObserver)
     }
+
+    @Test
+    fun streamSettingsDetectsLowLatencyTargetForPresetAndManual() {
+        // 標準・高音質プリセットは非低遅延
+        assertFalse(StreamSettings(false, 150, 10, 1500, false).isLowLatencyTarget())
+        assertFalse(StreamSettings(false, 150, 10, 1500, false, true).isLowLatencyTarget())
+
+        // 低遅延プリセットは低遅延対象
+        assertTrue(StreamSettings(false, 150, 10, 1500, true).isLowLatencyTarget())
+
+        // マニュアルモードでも低遅延パラメータ指定時は1ms待機・FAST要求の対象になる
+        val manualLow =
+            StreamSettings(true, 0, 2, 50, false)
+                .withManualMode(true)
+                .withReceiverTiming(ReceiverTiming(true, 45, 50, 35))
+        assertTrue(manualLow.isLowLatencyTarget())
+
+        // マニュアルモードで高遅延設定の場合は非低遅延
+        val manualSlow =
+            StreamSettings(true, 150, 20, 1500, false)
+                .withManualMode(true)
+                .withReceiverTiming(ReceiverTiming(true, 250, 1500, 1500))
+        assertFalse(manualSlow.isLowLatencyTarget())
+    }
 }

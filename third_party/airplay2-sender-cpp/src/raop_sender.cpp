@@ -89,6 +89,7 @@ struct RaopAp2State {
     // AP2 audio cipher: a single 32-byte shared key (derived from the
     // pairing) + a monotonically increasing 64-bit nonce counter.
     Bytes audioKey;
+    airplay::Chacha20Poly1305Session audioCipher;
     uint64_t audioNonce = 0;
     bool encryptAudio = false;
 
@@ -281,6 +282,8 @@ RaopSender::RaopSender(RaopIo& io, RaopEvents events, RaopLogSink log)
       clock_([] { return Clock::now(); }) {
     backlog_.resize(kBacklogSize);
     backlogSeq_.assign(backlog_.size(), -1);
+    txPayloadBuf_.reserve(size_t(kMaximumFramesPerPacket) * kChannels * 2 + 16);
+    txPacketBuf_.reserve(12 + size_t(kMaximumFramesPerPacket) * kChannels * 2 + 40);
 
     // HomePod Bridge: a one-shot absolute frame deadline, never now + 8 ms.
     pacer_.repeating        = false;
@@ -1945,6 +1948,7 @@ void RaopSender::sendAp2SetupStream_() {
     // Clamp the copy, not sharedSecret_ (the HKDF keys are already derived).
     ap2_->audioKey = ap2_->sharedSecret;
     if (ap2_->audioKey.size() > 32) ap2_->audioKey.resize(32);  // first 32 B
+    ap2_->audioCipher.setKey(ap2_->audioKey);
     ap2_->audioNonce = 0;
     ap2_->encryptAudio = true;
 
@@ -2033,26 +2037,6 @@ void RaopSender::handleAp2SetupStream_(const std::string& body) {
     else startStreaming_();
 }
 
-// -- per-session audio encryption hook ---------------------------------
-
-std::string RaopSender::encryptAudioPayload_(const std::string& rtpHeader,
-                                             const std::string& payload) {
-    if (!ap2_ || !ap2_->encryptAudio) return payload;   // AP1 = identity
-    // pyatv send_audio_packet: AAD = RTP header bytes 4..12 (8 bytes);
-    // nonce = the 8-byte little-endian counter; the 8-byte nonce is
-    // appended AFTER the ciphertext+tag.
-    const Bytes nonce8 = airplay::counterNonce8(ap2_->audioNonce);
-    const auto* hp = reinterpret_cast<const uint8_t*>(rtpHeader.data());
-    const auto* pp = reinterpret_cast<const uint8_t*>(payload.data());
-    const Bytes aad(hp + 4, hp + 12);
-    const Bytes pt(pp, pp + payload.size());
-    const Bytes ct = airplay::chacha20Poly1305Encrypt(ap2_->audioKey, nonce8, pt, aad);
-    ++ap2_->audioNonce;
-    std::string out = toStr(ct);
-    out += toStr(nonce8);   // trailing 8-byte nonce
-    return out;
-}
-
 // -- Streaming -----------------------------------------------------
 
 void RaopSender::onPacerTick_() {
@@ -2092,37 +2076,38 @@ void RaopSender::scheduleAudio_() {
     pacer_.active = true;
 }
 
-// #90, encode one frame of interleaved s16 stereo PCM as an UNCOMPRESSED ALAC
-// frame, which is what a modern Apple TV's realtime path (hardcoded ALAC,
-// frameLength 352 / 16-bit / 2ch) decodes. The ALAC bitstream is read MSB-first
-// by the receiver (shairport-sync alac.c). Per-frame element layout:
-//   3b channel tag = 1 (stereo CPE) . 4b unused=0 . 12b unknown=0 .
-//   1b hasSize=0 (use cookie's default 352) . 2b wastedBytes=0 .
-//   1b isNotCompressed=1 . then nFrames x {L16,R16} samples MSB-first .
-//   3b end tag = 7 . zero-pad to a byte boundary.
-std::string RaopSender::encodeAlacFrame_(const int16_t* frames, int nFrames) {
-    std::string out;
-    out.reserve(size_t(nFrames) * kChannels * 2 + 8);
-    uint8_t cur = 0;
-    int filled = 0;   // bits currently in `cur` (0..7)
-    auto put = [&](uint32_t value, int bits) {
-        for (int i = bits - 1; i >= 0; --i) {
-            cur = uint8_t((cur << 1) | ((value >> i) & 1u));
-            if (++filled == 8) { out += char(cur); cur = 0; filled = 0; }
-        }
-    };
-    put(1, 3);    // stereo channel-pair element
-    put(0, 4);    // unused
-    put(0, 12);   // unknown
-    put(nFrames != 352 ? 1 : 0, 1); // Partial packets must describe their sample count.
-    put(0, 2);    // wastedBytes = 0
-    put(1, 1);    // isNotCompressed = 1 (uncompressed escape)
-    if (nFrames != 352) put(static_cast<uint32_t>(nFrames), 32);
-    for (int i = 0; i < nFrames * kChannels; ++i)
-        put(uint16_t(frames[i]), 16);   // 16-bit sample, MSB-first
-    put(7, 3);    // END element tag
-    if (filled > 0) { cur = uint8_t(cur << (8 - filled)); out += char(cur); }
-    return out;
+// #90: 非圧縮ALACエスケープフレームを7ビット境界のバイト単位書き込みで高速生成する。
+// ヘッダ長は 352フレーム時=23bit、部分パケット時=55bit でいずれも mod 8 == 7 のため、
+// サンプル本体はビットループを使わず1サンプルあたり2バイト書き込みでビット完全一致となる。
+void RaopSender::encodeAlacFrameInto_(const int16_t* frames, int nFrames, std::string& out) {
+    const bool hasSize = (nFrames != 352);
+    const size_t sampleCount = size_t(nFrames) * kChannels;
+    const size_t totalBytes = (hasSize ? 8u : 4u) + sampleCount * 2u;
+    out.resize(totalBytes);
+    auto* dst = reinterpret_cast<uint8_t*>(out.data());
+    size_t pos = 0;
+    // 先頭16bit: tag(3b=001) + unused(4b=0) + unknown高位9b(0) => 0x20, 0x00
+    dst[pos++] = 0x20u;
+    dst[pos++] = 0x00u;
+    // 残り7bit: unknown下位3b(0) + hasSize(1b) + wastedBytes(2b=0) + isNotCompressed(1b=1)
+    uint8_t carry = hasSize ? 0x09u : 0x01u;
+    if (hasSize) {
+        const uint32_t sz = static_cast<uint32_t>(nFrames);
+        dst[pos++] = uint8_t((carry << 1) | (sz >> 31));
+        dst[pos++] = uint8_t((sz >> 23) & 0xFFu);
+        dst[pos++] = uint8_t((sz >> 15) & 0xFFu);
+        dst[pos++] = uint8_t((sz >> 7) & 0xFFu);
+        carry = uint8_t(sz & 0x7Fu);
+    }
+    for (size_t i = 0; i < sampleCount; ++i) {
+        const uint16_t u = static_cast<uint16_t>(frames[i]);
+        dst[pos++] = uint8_t((carry << 1) | (u >> 15));
+        dst[pos++] = uint8_t((u >> 7) & 0xFFu);
+        carry = uint8_t(u & 0x7Fu);
+    }
+    // 終端タグ 7 (3b = 111) + 0パディング6bit
+    dst[pos++] = uint8_t((carry << 1) | 0x01u);
+    dst[pos++] = 0xC0u;
 }
 
 void RaopSender::setCompressedAudio(bool enabled) {
@@ -2134,46 +2119,59 @@ void RaopSender::sendAudioPacket_() {
     const size_t payloadBytes = size_t(packetFrames_) * kChannels * 2;
     fillFrames_(frames, packetFrames_);
 
-    // 12-byte RTP header (big-endian, shared by AP1 + AP2).
-    std::string header;
-    header.reserve(12);
-    b8(header, 0x80);
-    b8(header, firstAudio_ ? 0xE0 : 0x60);   // marker on the first packet
-    be16(header, seq_);
-    be32(header, rtptime32_());
-    be32(header, sessionId_);                 // SSRC = session id (pyatv)
+    // 12バイトRTPヘッダを事前確保済みパケットバッファへ直接書き込む（ヒープ確保ゼロ）
+    uint8_t headerBytes[12];
+    const uint32_t rtpTime = rtptime32_();
+    headerBytes[0]  = 0x80u;
+    headerBytes[1]  = firstAudio_ ? 0xE0u : 0x60u;
+    headerBytes[2]  = uint8_t(seq_ >> 8);
+    headerBytes[3]  = uint8_t(seq_ & 0xFFu);
+    headerBytes[4]  = uint8_t(rtpTime >> 24);
+    headerBytes[5]  = uint8_t((rtpTime >> 16) & 0xFFu);
+    headerBytes[6]  = uint8_t((rtpTime >> 8) & 0xFFu);
+    headerBytes[7]  = uint8_t(rtpTime & 0xFFu);
+    headerBytes[8]  = uint8_t(sessionId_ >> 24);
+    headerBytes[9]  = uint8_t((sessionId_ >> 16) & 0xFFu);
+    headerBytes[10] = uint8_t((sessionId_ >> 8) & 0xFFu);
+    headerBytes[11] = uint8_t(sessionId_ & 0xFFu);
 
-    // Payload:
-    //  * AP2 realtime (type 0x60) is HARDCODED ALAC on the receiver -> send an
-    //    uncompressed-ALAC frame (#90).
-    //  * AP1 RAOP announces L16 (RFC 3551) -> BIG-endian s16 raw PCM.
-    std::string payload;
     if (ap2_ && ap2_->encryptAudio) {
         const auto begin = Clock::now();
-        if (alacEncoder_) payload = alacEncoder_->encode(frames, packetFrames_);
-        // Never expand the existing packet or send an invalid codec result.
-        if (payload.empty() || payload.size() > payloadBytes + 8)
-            payload = encodeAlacFrame_(frames, int(packetFrames_));
+        bool encoded = false;
+        if (alacEncoder_) {
+            txPayloadBuf_ = alacEncoder_->encode(frames, packetFrames_);
+            encoded = !txPayloadBuf_.empty() && txPayloadBuf_.size() <= payloadBytes + 8;
+        }
+        if (!encoded) encodeAlacFrameInto_(frames, int(packetFrames_), txPayloadBuf_);
         maximumEncodeMicros_ = std::max(maximumEncodeMicros_, static_cast<uint64_t>(
             std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - begin).count()));
         rawAudioBytes_ += payloadBytes;
-        encodedAudioBytes_ += payload.size();
+        encodedAudioBytes_ += txPayloadBuf_.size();
+
+        // 暗号文・16Bタグ・8Bノンスを送信パケットバッファへ直接生成（毎パケットのヒープ確保・再鍵展開を排除）
+        const size_t plainSize = txPayloadBuf_.size();
+        txPacketBuf_.resize(12 + plainSize + 24);
+        auto* pktData = reinterpret_cast<uint8_t*>(txPacketBuf_.data());
+        std::memcpy(pktData, headerBytes, 12);
+        ap2_->audioCipher.encryptWithCounter(
+            ap2_->audioNonce++,
+            headerBytes + 4, 8,
+            reinterpret_cast<const uint8_t*>(txPayloadBuf_.data()), plainSize,
+            pktData + 12);
     } else {
-        payload.reserve(payloadBytes);
-        for (int i = 0; i < int(packetFrames_) * kChannels; ++i) {
-            const uint16_t s = uint16_t(frames[i]);
-            payload += char(s >> 8);
-            payload += char(s & 0xFF);
+        txPacketBuf_.resize(12 + payloadBytes);
+        auto* pktData = reinterpret_cast<uint8_t*>(txPacketBuf_.data());
+        std::memcpy(pktData, headerBytes, 12);
+        auto* out = pktData + 12;
+        const size_t sampleCount = size_t(packetFrames_) * kChannels;
+        for (size_t i = 0; i < sampleCount; ++i) {
+            const uint16_t s = static_cast<uint16_t>(frames[i]);
+            out[i * 2]     = uint8_t(s >> 8);
+            out[i * 2 + 1] = uint8_t(s & 0xFFu);
         }
     }
 
-    // v0.66.x Phase 3, AP2 receivers get the payload ChaCha20-Poly1305
-    // encrypted (AAD = header[4..12], trailing 8-byte nonce). AP1 = identity.
-    const std::string wirePayload = encryptAudioPayload_(header, payload);
-
-    std::string pkt = header;
-    pkt += wirePayload;
-    io_.udpSend(RaopUdp::Audio, RaopEndpoint{hostIp_, serverPort_}, spanOf(pkt));
+    io_.udpSend(RaopUdp::Audio, RaopEndpoint{hostIp_, serverPort_}, spanOf(txPacketBuf_));
 
     // Local socket handoff -> first sample's nominal presentation deadline.
     // This excludes the network, receiver clock offset and acoustic output delay.
@@ -2187,8 +2185,9 @@ void RaopSender::sendAudioPacket_() {
     if (lastHandoffLeadMicros_ < 0) ++lateHandoffPackets_;
 
     // Retransmit backlog (the receiver asks by seq via type 0x55).
+    // assign() で既存スロットの確保済みメモリを再利用する。
     const int slot = seq_ & (backlog_.size() - 1);
-    backlog_[slot] = pkt;
+    backlog_[slot].assign(txPacketBuf_.data(), txPacketBuf_.size());
     backlogSeq_[slot] = seq_;
 
     firstAudio_ = false;
@@ -2208,10 +2207,13 @@ size_t RaopSender::fillFrames_(int16_t* dst, size_t want) {
         // (player paused / ring priming, the timeline must keep
         // running or the receiver declares the stream dead).
         size_t availFrames = ring_->availableRead() / kChannels;
-        // An initial underrun must not leave permanent stale silence in a zero-reserve stream.
-        // Keep one complete packet, only when more than two are queued. Never discard audio.
-        if (shortAudioPackets_ && packetFrames_ < 352 && inputBufferFrames_ == 0
-            && !adaptiveInputBuffer_ && availFrames > want * 2) {
+        // ゼロリザーブ設定（Low latencyプリセットの352フレームおよび88/44フレーム短縮パケット）で
+        // 起動直後や一時停止復帰時に溜まった古い無音プレフィックスが恒久遅延になるのを防ぐ。
+        // 完全に0のみの先頭区間だけを破棄し、有音PCMは一切捨てない。
+        const size_t trimThreshold = (shortAudioPackets_ && packetFrames_ < 352)
+            ? (want * 2)
+            : (want + 88);
+        if (inputBufferFrames_ == 0 && !adaptiveInputBuffer_ && availFrames > trimThreshold) {
             const size_t excess = availFrames - want;
             if (ring_->tryDiscardZeros(excess * kChannels)) {
                 trimmedSilentFrames_ += excess;

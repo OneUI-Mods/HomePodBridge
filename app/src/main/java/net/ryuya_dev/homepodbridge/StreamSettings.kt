@@ -501,6 +501,15 @@ constructor(
         return if (lowLatency) 50 else if (highQuality) 1500 else latencyMs
     }
 
+    /** プリセット低遅延またはマニュアル設定で低遅延構成を選んでいるかどうかを返す。 */
+    fun isLowLatencyTarget(): Boolean {
+        return lowLatency ||
+            (manualMode &&
+                (effectiveBlockMs() <= 5 ||
+                    requestedPresentationMs() <= 100 ||
+                    effectiveDedicatedCapture()))
+    }
+
     init {
 
         var bufferMs: Int = bufferMs

@@ -185,7 +185,7 @@ object RootConnector {
             input.writeString(packageName)
             input.writeBoolean(settings.wholeDevice)
             input.writeInt(settings.effectiveBlockMs())
-            input.writeBoolean(settings.lowLatency)
+            input.writeBoolean(settings.isLowLatencyTarget())
             val timed =
                 target.transact(
                     if (silentProbe) RootProtocol.OPEN_SILENT_PROBE else RootProtocol.OPEN_TIMED,

@@ -347,15 +347,12 @@ private:
                    const std::string& body);
     // The per-session audio encryptor (AP2 ChaCha20-Poly1305; identity for
     // AP1). Hooked into sendAudioPacket_.
-    std::string encryptAudioPayload_(const std::string& rtpHeader,
-                                     const std::string& payload);
-
     // Streaming
     void onPacerTick_();
     void startAudioClock_();
     void scheduleAudio_();
     void sendAudioPacket_();
-    std::string encodeAlacFrame_(const int16_t* frames, int nFrames);   // #90 ALAC, one 352-frame packet
+    void encodeAlacFrameInto_(const int16_t* frames, int nFrames, std::string& out); // #90 ALAC
     size_t fillFrames_(int16_t* dst, size_t want); // ring -> 44.1 kHz frames
     void sendSyncPacket_(bool first);
     void onControlDatagram_(std::span<const uint8_t> dg, const RaopEndpoint& from);  // retransmit requests
@@ -471,6 +468,9 @@ private:
     // -- retransmit backlog (last 1024 packets, slot = seq & 0x3FF) ---
     std::vector<std::string> backlog_;
     std::vector<int32_t>     backlogSeq_;
+    // ホットパスでの毎パケットヒープ確保を排除するための再利用バッファ
+    std::string txPayloadBuf_;
+    std::string txPacketBuf_;
 
     uint64_t metadataResponses_ = 0;
     int metadataResponseCode_ = 0;

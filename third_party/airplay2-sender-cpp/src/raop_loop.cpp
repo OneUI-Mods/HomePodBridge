@@ -165,11 +165,17 @@ struct UdpSlot {
     uint64_t sends=0,errors=0,maximumSendUs=0;
     int tos=-1,priority=-1;
     int64_t maximumQueue=-1;
+    // 毎パケットの inet_pton() を省くための送信先 sockaddr_in キャッシュ
+    std::string cachedIp;
+    uint16_t cachedPort = 0;
+    sockaddr_in cachedAddr{};
+    bool hasCachedAddr = false;
 #if defined(__linux__)
     UdpTxProbe tx;
 #endif
     void reset() {
         fd=kBadSock;sends=errors=maximumSendUs=0;tos=priority=-1;maximumQueue=-1;
+        cachedIp.clear();cachedPort=0;hasCachedAddr=false;
 #if defined(__linux__)
         tx.reset();
 #endif
@@ -381,8 +387,13 @@ uint16_t RaopLoop::udpBind(RaopUdp which) {
 void RaopLoop::udpSend(RaopUdp which, const RaopEndpoint& to, std::span<const uint8_t> bytes) {
     UdpSlot& u = d_->u(which);
     if (u.fd == kBadSock) return;
-    sockaddr_in addr{};
-    if (!toSockAddr(to.ip, to.port, addr)) return;
+    if (!u.hasCachedAddr || u.cachedPort != to.port || u.cachedIp != to.ip) {
+        if (!toSockAddr(to.ip, to.port, u.cachedAddr)) return;
+        u.cachedIp = to.ip;
+        u.cachedPort = to.port;
+        u.hasCachedAddr = true;
+    }
+    const sockaddr_in& addr = u.cachedAddr;
 #if defined(__linux__)
     // Some vendor paths do not wake poll for timestamp-only error-queue records.
     // Also drain on the existing 1-in-16 audio cadence, without extra packets or busy polling.

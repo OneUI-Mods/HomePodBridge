@@ -212,6 +212,39 @@ std::optional<Bytes> chacha20Poly1305Decrypt(const Bytes& key,
     return out;
 }
 
+struct Chacha20Poly1305Session::Impl {
+    mbedtls_chachapoly_context ctx;
+    Impl() { mbedtls_chachapoly_init(&ctx); }
+    ~Impl() { mbedtls_chachapoly_free(&ctx); }
+};
+
+Chacha20Poly1305Session::Chacha20Poly1305Session() : d_(new Impl()) {}
+
+Chacha20Poly1305Session::~Chacha20Poly1305Session() { delete d_; }
+
+void Chacha20Poly1305Session::setKey(const Bytes& key32) {
+    if (key32.size() != 32) throw std::runtime_error("chacha key size");
+    throwIf(mbedtls_chachapoly_setkey(&d_->ctx, key32.data()), "chachapoly_setkey");
+    ready_ = true;
+}
+
+void Chacha20Poly1305Session::encryptWithCounter(uint64_t counter,
+                                                 const uint8_t* aad, size_t aadLen,
+                                                 const uint8_t* plaintext, size_t plaintextLen,
+                                                 uint8_t* out) {
+    if (!ready_) throw std::runtime_error("chacha session not keyed");
+    uint8_t nonce12[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    for (int i = 0; i < 8; ++i)
+        nonce12[4 + i] = uint8_t((counter >> (8 * i)) & 0xFFu);
+    uint8_t* tagOut = out + plaintextLen;
+    const int rc = mbedtls_chachapoly_encrypt_and_tag(
+        &d_->ctx, plaintextLen, nonce12,
+        aad, aadLen,
+        plaintext, out, tagOut);
+    throwIf(rc, "chachapoly_encrypt");
+    std::memcpy(tagOut + 16, nonce12 + 4, 8);
+}
+
 // ── X25519 (raw, via the vendored ladder) ─────────────────────────────
 
 X25519KeyPair x25519Generate() {
