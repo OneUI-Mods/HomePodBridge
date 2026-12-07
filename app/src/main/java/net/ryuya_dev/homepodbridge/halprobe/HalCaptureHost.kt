@@ -21,6 +21,7 @@ object HalCaptureHost {
     fun main(args: Array<String>) {
         val result = JSONObject()
         var allocations: Boolean = false
+        var captureEntered: Boolean = false
         var state: ReadOnlyHalState? = null
         var baseline: String? = null
         var registration: String? = null
@@ -90,6 +91,8 @@ object HalCaptureHost {
                                 context!!,
                                 scope!!,
                                 RegisteredPolicy.BeforeRoute { address: String? ->
+                                    // BeforeRoute 内で失敗しても自分の登録ポートを確実に照合できるよう先に記録する。
+                                    registration = address
                                     if (shortPeriod) {
                                         if (stopped.get()) throw IOException("Client stopped")
                                         periods[0] = HalPeriodExperiment(address, false, timing!!)
@@ -116,6 +119,7 @@ object HalCaptureHost {
                                             timing!!,
                                         ),
                                     )
+                                    captureEntered = true
                                     result.put(
                                         "capture",
                                         HalPortProbe.livePeriodCapture(
@@ -137,6 +141,7 @@ object HalCaptureHost {
                                         ),
                                     )
                                 } else {
+                                    captureEntered = true
                                     result.put(
                                         "capture",
                                         HalPortProbe.inputSession(
@@ -160,6 +165,7 @@ object HalCaptureHost {
         } catch (failure: Throwable) {
             try {
                 result.put("failure", failure.javaClass.getSimpleName())
+                failure.message?.take(200)?.let { result.put("failureMessage", it) }
             } catch (ignored: Exception) {}
         }
         for (i in periods.indices.reversed()) if (periods[i] != null)
@@ -192,10 +198,13 @@ object HalCaptureHost {
                         ownPort = true
                     val capture = result.optJSONObject("capture")
                     ownedReleased =
-                        registration != null &&
-                            !ownPort &&
-                            capture != null &&
-                            capture.optBoolean("ownedInputReleased")
+                        isOwnedCleanupConfirmed(
+                            allocations = allocations,
+                            registration = registration,
+                            captureEntered = captureEntered,
+                            ownPortPresent = ownPort,
+                            ownedInputReleased = capture != null && capture.optBoolean("ownedInputReleased"),
+                        )
                     if (restored || ownedReleased) break
                     Thread.sleep(50)
                 }
@@ -218,5 +227,24 @@ object HalCaptureHost {
                     result.optBoolean("ownedResourcesReleased"))
         )
             System.exit(0)
+    }
+
+    /**
+     * 自プロセスが確保した HAL リソースが完全に解放されたかを判定する。
+     *
+     * キャプチャ入力セッション開始前（`RegisteredPolicy` / 短縮ミキサー周期準備段階）に失敗した場合、
+     * 自分の仮想出力ポートが HAL から消えていれば他アプリの再生状態変化に関わらず解放済みとみなす。
+     */
+    internal fun isOwnedCleanupConfirmed(
+        allocations: Boolean,
+        registration: String?,
+        captureEntered: Boolean,
+        ownPortPresent: Boolean,
+        ownedInputReleased: Boolean,
+    ): Boolean {
+        if (!allocations) return true
+        if (ownPortPresent) return false
+        if (!captureEntered) return true
+        return registration != null && ownedInputReleased
     }
 }

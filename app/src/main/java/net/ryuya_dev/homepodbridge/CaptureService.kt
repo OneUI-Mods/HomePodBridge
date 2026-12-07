@@ -356,18 +356,33 @@ class CaptureService : Service() {
             connection.mark(ConnectionTiming.Stage.SENDER)
             startSender(receiver, settings!!, dedicatedHal, networkSettings!!)
             if (dedicatedHal) {
+                var shortPeriodActive = settings!!.effectiveShortMixerPeriod()
                 try {
                     zeroHal =
-                        RootHalInput(
-                            this,
-                            sourcePackage!!,
-                            settings.wholeDevice,
-                            zeroProbe,
-                            pulse,
-                            if (settings!!.effectiveShortMixerPeriod())
-                                settings!!.effectivePhoneTiming()
-                            else null,
-                        )
+                        try {
+                            RootHalInput(
+                                this,
+                                sourcePackage!!,
+                                settings.wholeDevice,
+                                zeroProbe,
+                                pulse,
+                                if (shortPeriodActive) settings.effectivePhoneTiming() else null,
+                            )
+                        } catch (shortFailure: RootHalInput.StartupException) {
+                            if (!shortPeriodActive || !shortFailure.safeFallback) {
+                                throw shortFailure
+                            }
+                            // 短縮ミキサー周期がこの OS ビルド非対応でも、通常の専用 HAL キャプチャへ安全にフォールバックする。
+                            shortPeriodActive = false
+                            RootHalInput(
+                                this,
+                                sourcePackage!!,
+                                settings.wholeDevice,
+                                zeroProbe,
+                                pulse,
+                                null,
+                            )
+                        }
                     activeZeroHal = zeroHal
                     halNonce = zeroHal.nonce
                     rootInput =
@@ -378,19 +393,17 @@ class CaptureService : Service() {
                             PcmPipe.HAL_MAGIC,
                         )
                     BridgeState.captureRegistration = zeroHal.registration
+                    val activeTiming = if (shortPeriodActive) settings.effectivePhoneTiming() else null
                     main.post(
                         Runnable {
                             if (!destroyed && generation.get() == token)
-                                BridgeState.activePhoneTiming =
-                                    if (settings!!.effectiveShortMixerPeriod())
-                                        settings!!.effectivePhoneTiming()
-                                    else null
+                                BridgeState.activePhoneTiming = activeTiming
                         },
                     )
                     setBackend(
                         token,
                         if (zeroProbe) BridgeState.CaptureBackend.DEDICATED_TEST
-                        else if (settings!!.effectiveShortMixerPeriod())
+                        else if (shortPeriodActive)
                             BridgeState.CaptureBackend.DEDICATED_SHORT
                         else BridgeState.CaptureBackend.DEDICATED,
                     )
@@ -626,7 +639,7 @@ class CaptureService : Service() {
                     }
                 } catch (ignored: IOException) {}
             }
-            failure = R.string.capture_failed
+            failure = if (systemMode && !started) R.string.connection_failed else R.string.capture_failed
         } finally {
             if (zeroHal != null) {
                 zeroHal.close()
