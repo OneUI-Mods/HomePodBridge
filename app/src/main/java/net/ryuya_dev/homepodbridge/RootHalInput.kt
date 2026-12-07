@@ -7,6 +7,7 @@ import android.system.Os
 import android.system.OsConstants
 import android.system.StructPollfd
 import net.ryuya_dev.homepodbridge.halprobe.PhoneTiming
+import net.ryuya_dev.homepodbridge.halprobe.PolicyRegistration
 import java.io.BufferedReader
 import java.io.ByteArrayInputStream
 import java.io.DataInputStream
@@ -189,7 +190,7 @@ private constructor(
                 if (input.readInt() != 0x48505231 || input.readUTF() != nonce)
                     throw SecurityException("Capture handshake mismatch")
                 registration = input.readUTF()
-                if (!registration!!.matches("[0-9]+:ap:[0-9]+mixp:[0-9]+".toRegex()))
+                if (!PolicyRegistration.isValid(registration))
                     throw SecurityException()
                 val header = ByteArray(24)
                 input.readFully(header)

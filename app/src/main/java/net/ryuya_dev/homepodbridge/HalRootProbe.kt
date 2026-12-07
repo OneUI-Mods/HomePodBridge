@@ -3,6 +3,7 @@ package net.ryuya_dev.homepodbridge
 import android.os.Process
 import net.ryuya_dev.homepodbridge.halprobe.PhonePreparation
 import net.ryuya_dev.homepodbridge.halprobe.PhoneTiming
+import net.ryuya_dev.homepodbridge.halprobe.PolicyRegistration
 import java.io.IOException
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
@@ -58,7 +59,7 @@ object HalRootProbe {
                             .contains(args[1]) &&
                         HalRootProbe.manualOperation(args[1]) < 0 &&
                         PhonePreparation.parse(args[1]) == null) ||
-                    !(args[0] == "none" || args[0].matches("[0-9]+:ap:[0-9]+mixp:[0-9]+".toRegex()))
+                    !(args[0] == "none" || PolicyRegistration.isValid(args[0]))
             )
                 throw IOException("Invalid probe context")
             HalRootProbe.verify(HalRootProbe.MODULE, HalRootProbe.MODULE_SHA)

@@ -2035,15 +2035,17 @@ void RaopSender::onPacerTick_() {
     const uint64_t elapsedNs = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
         now_() - clockStart_).count());
     const uint64_t target = elapsedNs * kRaopRate / 1000000000ULL;
+    // 短縮パケット(44/88フレーム)使用時でも128ms相当のキャッチアップ上限を維持し、瞬間遅延後の恒久遅れを防ぐ。
+    const int maxPacketsPerTick = std::max(kMaxPacketsPerTick, int(5632u / std::max<uint32_t>(packetFrames_, 44u)));
     int sentThisTick = 0;
     while (framesSent_ + packetFrames_ <= target
-           && sentThisTick < kMaxPacketsPerTick) {
+           && sentThisTick < maxPacketsPerTick) {
         sendAudioPacket_();
         ++sentThisTick;
     }
     scheduleAudio_();
     // Retain the catch-up cap without an immediate polling loop on a stale deadline.
-    if (sentThisTick == kMaxPacketsPerTick && framesSent_ + packetFrames_ <= target)
+    if (sentThisTick == maxPacketsPerTick && framesSent_ + packetFrames_ <= target)
         pacer_.due = now_() + std::chrono::ceil<Clock::duration>(
             std::chrono::nanoseconds((uint64_t(packetFrames_) * 1000000000ULL + kRaopRate - 1) / kRaopRate));
 }
@@ -2196,9 +2198,9 @@ size_t RaopSender::fillFrames_(int16_t* dst, size_t want) {
         size_t availFrames = ring_->availableRead() / kChannels;
         // ゼロリザーブ設定（Low latencyプリセットの352フレームおよび88/44フレーム短縮パケット）で
         // 起動直後や一時停止復帰時に溜まった古い無音プレフィックスが恒久遅延になるのを防ぐ。
-        // 完全に0のみの先頭区間だけを破棄し、有音PCMは一切捨てない。
+        // 短縮パケット時は 1 HAL バースト(22フレーム=0.5ms)超過時点で即座に余剰無音を除去する。
         const size_t trimThreshold = (shortAudioPackets_ && packetFrames_ < 352)
-            ? (want * 2)
+            ? (want + 22)
             : (want + 88);
         if (inputBufferFrames_ == 0 && !adaptiveInputBuffer_ && availFrames > trimThreshold) {
             const size_t excess = availFrames - want;

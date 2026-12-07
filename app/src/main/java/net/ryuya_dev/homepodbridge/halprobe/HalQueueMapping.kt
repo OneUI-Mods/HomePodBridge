@@ -341,7 +341,8 @@ object HalQueueMapping {
         val apk = System.getenv("CLASSPATH")
         if (apk == null || !apk.matches("/data/app/[A-Za-z0-9_=/+.~-]+/base\\.apk".toRegex()))
             throw SecurityException()
-        System.load(apk + "!/lib/arm64-v8a/libc++_shared.so")
+        // 静的リンク(c++_static)構成では libc++_shared.so が APK 内に存在しないため任意ロードにする。
+        runCatching { System.load(apk + "!/lib/arm64-v8a/libc++_shared.so") }
         System.load(apk + "!/lib/arm64-v8a/libhomepod_fmq_probe.so")
         println("MAPPING_LIBRARY_READY")
         var incoming: Array<FileDescriptor?>? = null

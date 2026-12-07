@@ -14,12 +14,7 @@ object PeriodRouteGuard {
         id: Int,
         port: Int,
     ): Boolean {
-        if (
-            address == null ||
-                !address.matches("[0-9]+:ap:[0-9]+mixp:[0-9]+".toRegex()) ||
-                id <= 0 ||
-                (port != 3 && port != 4)
-        )
+        if (!PolicyRegistration.isValid(address) || id <= 0 || (port != 3 && port != 4))
             return false
         var matching: Int = 0
         var activeMixes: Int = 0

@@ -83,7 +83,7 @@ private constructor(nonce: UUID, rate: Int, fast: Boolean, registration: String?
         require(!(rate != 44100 && rate != 32000 && rate != 16000 && rate != 8000))
         this.rate = rate
         this.fast = fast
-        if (registration != null && !registration.matches("[0-9]+:ap:[0-9]+mixp:[0-9]+".toRegex()))
+        if (registration != null && !PolicyRegistration.isValid(registration))
             throw SecurityException("Unexpected policy registration")
         address = if (registration == null) "HomePodBridgeDirect:" + nonce else registration
         val marker: Int = (nonce.hashCode() and 0x07ffffff) or 0x40000000

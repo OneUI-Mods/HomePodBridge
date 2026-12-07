@@ -19,7 +19,7 @@ class PolicyInputLease private constructor(context: Context, address: String?) :
     @JvmField val input: Int
 
     init {
-        if (address == null || !address.matches("[0-9]+:ap:[0-9]+mixp:[0-9]+".toRegex()))
+        if (!PolicyRegistration.isValid(address))
             throw SecurityException("Unrecognized policy address")
         api = DexSymbols.findClass("android.media.IAudioPolicyService")
         val binder: IBinder? =

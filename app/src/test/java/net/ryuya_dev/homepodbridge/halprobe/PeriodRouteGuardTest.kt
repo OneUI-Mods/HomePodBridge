@@ -142,6 +142,30 @@ class PeriodRouteGuardTest {
         )
     }
 
+    @Test
+    fun approvesSignedNegativeRegistrationPrefixOnAndroid17() {
+        val negativeOwn = "-740755611:ap:4mixp:0"
+        val ports =
+            List.of<PeriodRouteGuard.Port?>(
+                PeriodRouteGuard.Port(3, 0, ""),
+                PeriodRouteGuard.Port(4, 0, ""),
+                PeriodRouteGuard.Port(10, 143, negativeOwn),
+                PeriodRouteGuard.Port(11, 11, negativeOwn),
+            )
+        assertTrue(
+            PeriodRouteGuard.allows(
+                ports,
+                List.of<PeriodRouteGuard.Config?>(
+                    PeriodRouteGuardTest.MIX,
+                    PeriodRouteGuardTest.DEVICE,
+                ),
+                negativeOwn,
+                20,
+                3,
+            )
+        )
+    }
+
     companion object {
         private const val OWN: String = "123:ap:7mixp:0"
         private val PORTS: MutableList<PeriodRouteGuard.Port?>? =

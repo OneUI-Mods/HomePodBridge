@@ -11,6 +11,7 @@
 #include <exception>
 #include <optional>
 #include <stdexcept>
+#include <sys/prctl.h>
 #include <sys/resource.h>
 #include "raop_loop.h"
 #include "raop_sender.h"
@@ -153,6 +154,9 @@ Java_net_ryuya_1dev_homepodbridge_NativeSender_start(JNIEnv* env, jclass, jstrin
     }
     engine->worker = std::thread([engine, ip, label, id, sourceId, port, volumeLimit, bufferMs, latencyMs, independentTiming, receiverMinimumMs, receiverMaximumMs, packetFrames, compressedAudio, adaptiveBuffer, networkPriority, awaitCapture] {
         try {
+            // 純粋なC++送信スレッドに専用名を付け、タイマースラックを1nsへ短縮する（root時はSCHED_FIFO昇格対象となる）
+            prctl(PR_SET_NAME, "HomePod-TxRT", 0, 0, 0);
+            prctl(PR_SET_TIMERSLACK, 1, 0, 0, 0);
             if (setpriority(PRIO_PROCESS, 0, -19) != 0)
                 __android_log_write(ANDROID_LOG_INFO, "HomePodBridge", "Audio sender priority unchanged");
             fxchain::RaopLoop loop;

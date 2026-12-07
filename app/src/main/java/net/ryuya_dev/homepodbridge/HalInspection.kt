@@ -3,6 +3,7 @@ package net.ryuya_dev.homepodbridge
 import android.content.Context
 import android.media.AudioManager
 import android.util.Base64
+import net.ryuya_dev.homepodbridge.halprobe.PolicyRegistration
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.PrintWriter
@@ -30,12 +31,7 @@ object HalInspection {
     @JvmStatic
     @Throws(IOException::class, InterruptedException::class)
     fun operateRoute(context: Context, address: String?, operation: Int): String? {
-        if (
-            address == null ||
-                !address.matches("[0-9]+:ap:[0-9]+mixp:[0-9]+".toRegex()) ||
-                operation < 0 ||
-                operation > 7
-        )
+        if (!PolicyRegistration.isValid(address) || operation < 0 || operation > 7)
             return "Owned registration unavailable"
         if (
             operation != 0 &&
@@ -102,7 +98,7 @@ object HalInspection {
             return
         }
         val address: String = if (registration == null) "none" else registration
-        if (address != "none" && !address.matches("[0-9]+:ap:[0-9]+mixp:[0-9]+".toRegex())) {
+        if (address != "none" && !PolicyRegistration.isValid(address)) {
             HalInspection.status = "Unrecognized owned registration"
             return
         }

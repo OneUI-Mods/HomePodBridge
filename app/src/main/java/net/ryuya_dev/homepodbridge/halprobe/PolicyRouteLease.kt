@@ -17,13 +17,9 @@ class PolicyRouteLease private constructor(context: Context, address: String?) :
     private var attempted: Boolean = false
 
     init {
-        if (
-            Process.myUid() != 0 ||
-                address == null ||
-                !address.matches("[0-9]+:ap:[0-9]+mixp:[0-9]+".toRegex())
-        )
+        if (Process.myUid() != 0 || !PolicyRegistration.isValid(address))
             throw SecurityException("Owned root policy registration required")
-        this.address = address
+        this.address = address!!
         var input: Boolean = false
         for (device in
             checkNotNull(

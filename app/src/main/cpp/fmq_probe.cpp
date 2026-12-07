@@ -118,6 +118,7 @@ Java_net_ryuya_1dev_homepodbridge_halprobe_HalQueueMapping_policyInputRead(
     if((frames!=22 && frames!=44) || (live && frames!=22)) return nullptr;
     const bool forward=forward_zero==JNI_TRUE || live;
     const bool direct=direct_output>=0;
+    pid_t peer_pid=-1;uid_t peer_uid=0;
     if(direct) {
         ucred app{},owner{};socklen_t size=sizeof(ucred);
         int type=0;socklen_t type_size=sizeof(type);
@@ -126,6 +127,7 @@ Java_net_ryuya_1dev_homepodbridge_halprobe_HalQueueMapping_policyInputRead(
             || getsockopt(direct_output,SOL_SOCKET,SO_PEERCRED,&app,&size)!=0 || app.uid<10000
             || getsockopt(owner_control,SOL_SOCKET,SO_PEERCRED,&owner,&size)!=0 || owner.uid!=0)
             return nullptr;
+        peer_pid=app.pid;peer_uid=app.uid;
     } else if(owner_control!=-1) return nullptr;
     if(forward && !direct) {
         int flags=fcntl(STDOUT_FILENO,F_GETFL);
@@ -144,7 +146,7 @@ Java_net_ryuya_1dev_homepodbridge_halprobe_HalQueueMapping_policyInputRead(
         if(!attached || env->ExceptionCheck() || !hp_empty(queues[size_t(i)])) return nullptr;
     }
     if(live) {
-        auto r=hp_live_capture(queues,sanitize==JNI_TRUE,direct ? direct_output:STDOUT_FILENO,owner_control);
+        auto r=hp_live_capture(queues,sanitize==JNI_TRUE,direct ? direct_output:STDOUT_FILENO,owner_control,peer_pid,peer_uid);
         jlong values[]={r.error==0?1:0,r.captured,r.cycles,r.elapsed,r.maximum,r.max_pending,
             r.min_pending==INT64_MAX?-1:r.min_pending,r.error,r.observations?r.sum_pending/r.observations:-1,r.sent,r.idle,r.status_queries,r.captured>0?r.total_input_us/(r.captured/22):0};
         auto result=env->NewLongArray(13);if(result) env->SetLongArrayRegion(result,0,13,values);return result;
