@@ -67,6 +67,7 @@ class CaptureService : Service() {
     private var callbackGeneration: Int = 0
     private var selectedPackage: String? = BridgeState.MUSIC
     private var wholeDeviceVolume: WholeDeviceVolume? = null
+    private var notificationChannelCreated: Boolean = false
 
     fun diagnosticAudio(): Boolean {
         return zeroProbeActive
@@ -79,6 +80,7 @@ class CaptureService : Service() {
     override fun onCreate() {
         super.onCreate()
         wholeDeviceVolume = WholeDeviceVolume(this, main)
+        ensureNotificationChannel()
     }
 
     fun reconfigure() {
@@ -542,7 +544,8 @@ class CaptureService : Service() {
                             },
                         )
                     }
-                    nextTiming = now + 2000
+                    // UIオブザーバ非接続時（バックグラウンド再生中）は音声スレッド上のIPC頻度を10秒間隔へ落とす
+                    nextTiming = now + if (BridgeState.hasTimingObserver()) 2000L else 10000L
                 }
                 if (!started && state == 2) {
                     val authenticatedAt = NativeSender.preparedAtNanos()
@@ -591,14 +594,8 @@ class CaptureService : Service() {
                 if (read > 0 && state == 2) {
                     if (read % 4 != 0) throw IOException("Truncated stereo frame")
                     capturedFrames += (read / 4).toLong()
-                    var i: Int = 0
-                    while (i < read) {
-                        if (pcm.getShort(i).toInt() != 0) {
-                            signalBlocks++
-                            break
-                        }
-                        i += 2
-                    }
+                    // 64ビット単位で無音判定を行い、高頻度ブロック処理のCPU負荷を削減する
+                    if (hasNonZeroPcm(pcm, read)) signalBlocks++
                     val acoustic: AcousticProbe? =
                         if (zeroProbe) AcousticProbe.forLifetime(connectionLifetime) else null
                     if (zeroProbe) {
@@ -813,7 +810,8 @@ class CaptureService : Service() {
         return value
     }
 
-    private fun notification(text: String?): Notification? {
+    private fun ensureNotificationChannel() {
+        if (notificationChannelCreated) return
         val manager = getSystemService<NotificationManager?>(NotificationManager::class.java)
         val channel =
             NotificationChannel(
@@ -823,6 +821,11 @@ class CaptureService : Service() {
             )
         channel.setDescription(getString(R.string.channel_description))
         manager?.createNotificationChannel(channel)
+        notificationChannelCreated = true
+    }
+
+    private fun notification(text: String?): Notification? {
+        ensureNotificationChannel()
         val open =
             PendingIntent.getActivity(
                 this,
@@ -939,15 +942,34 @@ class CaptureService : Service() {
 
     companion object {
         const val STOP: String = "net.ryuya_dev.homepodbridge.STOP"
-        // Service recreation must wait for the previous native sender and route lease.
-        private val worker: ExecutorService? = Executors.newSingleThreadExecutor()
-        private val devicePaths: ExecutorService? = Executors.newSingleThreadExecutor()
+        // アイドル時にスレッドを自動解放しつつ直列実行を維持する
+        private val worker: ExecutorService = BackgroundExecutors.serial("HomePodStream")
+        private val devicePaths: ExecutorService = BackgroundExecutors.serial("HomePodDevicePath")
         // The shared worker must not open another path after an unconfirmed dedicated close.
         @Volatile private var halCleanupUnconfirmed: Boolean = false
 
         @JvmStatic
         fun blockUnconfirmedHalCleanup() {
             CaptureService.halCleanupUnconfirmed = true
+        }
+
+        /** ダイレクトPCMバッファに非ゼロサンプルが含まれるかを64ビット単位で高速判定する。 */
+        internal fun hasNonZeroPcm(pcm: ByteBuffer, byteLength: Int): Boolean {
+            var offset = 0
+            val longLimit = byteLength - 8
+            while (offset <= longLimit) {
+                if (pcm.getLong(offset) != 0L) return true
+                offset += 8
+            }
+            while (offset + 4 <= byteLength) {
+                if (pcm.getInt(offset) != 0) return true
+                offset += 4
+            }
+            while (offset + 2 <= byteLength) {
+                if (pcm.getShort(offset).toInt() != 0) return true
+                offset += 2
+            }
+            return false
         }
     }
 }

@@ -4,9 +4,15 @@ import net.ryuya_dev.homepodbridge.hook.HookCallback
 import net.ryuya_dev.homepodbridge.hook.Hooks
 import net.ryuya_dev.homepodbridge.hook.Reflect
 import java.lang.reflect.Field
+import java.util.concurrent.ConcurrentHashMap
 
 /** Aliases only the private volume UI. Android's audio/Binder implementation stays untouched. */
 internal object VolumeUiSymbols {
+    private data class FieldKey(val epoch: Long, val owner: Class<*>, val name: String)
+
+    private val fieldCache = ConcurrentHashMap<FieldKey, Field>()
+    @Volatile private var cachedEpoch: Long = -1L
+
     fun findClass(name: String, loader: ClassLoader?): Class<*> =
         DexSymbols.findClass(name, false, loader)
 
@@ -36,15 +42,24 @@ internal object VolumeUiSymbols {
             }
 
     private fun field(owner: Class<*>, name: String): Field {
-        var current: Class<*>? = owner
-        while (current != null) {
-            try {
-                return current.compatibleDeclaredField(name).apply { isAccessible = true }
-            } catch (_: NoSuchFieldException) {
-                current = current.superclass
-            }
+        val epoch = DexSymbols.snapshotEpoch()
+        if (cachedEpoch != epoch) {
+            fieldCache.clear()
+            cachedEpoch = epoch
         }
-        throw NoSuchFieldException(name)
+        return fieldCache.computeIfAbsent(FieldKey(epoch, owner, name)) {
+            var current: Class<*>? = owner
+            while (current != null) {
+                try {
+                    return@computeIfAbsent current.compatibleDeclaredField(name).apply {
+                        isAccessible = true
+                    }
+                } catch (_: NoSuchFieldException) {
+                    current = current.superclass
+                }
+            }
+            throw NoSuchFieldException(name)
+        }
     }
 
     fun getObjectField(owner: Any?, name: String): Any? = field(owner!!.javaClass, name).get(owner)

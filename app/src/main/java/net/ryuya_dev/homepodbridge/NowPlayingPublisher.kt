@@ -14,7 +14,63 @@ import java.io.ByteArrayOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 
-/** A connection-owned reader. Bitmap work and all Binder reads run away from audio and UI. */
+/**
+ * Now Playing メタデータ送信の重複・過剰な256KBアートワークJNIコピーやRTSP連打を抑える判定ポリシー。
+ * 曲切替・再生状態変化・シーク（2.5秒以上のずれ）は即時送信し、通常再生中の定常ドリフト補正のみ低頻度で行う。
+ */
+internal class NowPlayingPublishPolicy(
+    private val periodicSyncMs: Long = PERIODIC_SYNC_MS,
+    private val driftThresholdMs: Long = DRIFT_THRESHOLD_MS,
+) {
+    private var lastMetadataRevision: Long = -1L
+    private var lastPlaying: Boolean? = null
+    private var lastPositionMs: Long = -1L
+    private var lastPublishedElapsedMs: Long = Long.MIN_VALUE
+
+    fun shouldPublish(
+        metadataRevision: Long,
+        playing: Boolean,
+        positionMs: Long,
+        nowElapsedMs: Long,
+    ): Boolean {
+        if (lastPublishedElapsedMs == Long.MIN_VALUE) return true
+        if (metadataRevision != lastMetadataRevision) return true
+        if (playing != lastPlaying) return true
+        val elapsedSinceLast = (nowElapsedMs - lastPublishedElapsedMs).coerceAtLeast(0L)
+        if (!playing) {
+            return positionMs != lastPositionMs &&
+                kotlin.math.abs(positionMs - lastPositionMs) >= driftThresholdMs
+        }
+        val expectedPosition =
+            if (lastPositionMs >= 0L) lastPositionMs + elapsedSinceLast else positionMs
+        val drift =
+            if (positionMs >= 0L && expectedPosition >= 0L) {
+                kotlin.math.abs(positionMs - expectedPosition)
+            } else {
+                0L
+            }
+        return drift >= driftThresholdMs || elapsedSinceLast >= periodicSyncMs
+    }
+
+    fun recordPublished(
+        metadataRevision: Long,
+        playing: Boolean,
+        positionMs: Long,
+        nowElapsedMs: Long,
+    ) {
+        lastMetadataRevision = metadataRevision
+        lastPlaying = playing
+        lastPositionMs = positionMs
+        lastPublishedElapsedMs = nowElapsedMs
+    }
+
+    companion object {
+        const val PERIODIC_SYNC_MS = 30_000L
+        const val DRIFT_THRESHOLD_MS = 2_500L
+    }
+}
+
+/** 接続単位のNow Playingリーダー。Bitmap処理とBinder通信を音声・UIスレッドから分離して実行する。 */
 internal class NowPlayingPublisher(
     context: Context,
     private val lifetime: IBinder,
@@ -24,12 +80,17 @@ internal class NowPlayingPublisher(
     private val thread = HandlerThread("HomePod-now-playing").apply { start() }
     private val handler = Handler(thread.looper)
     private val closed = AtomicBoolean()
+    private val publishPolicy = NowPlayingPublishPolicy()
     private var controller: MediaController? = null
     private var title = ""
     private var artist = ""
     private var album = ""
+    private var titleBytes = byteArrayOf()
+    private var artistBytes = byteArrayOf()
+    private var albumBytes = byteArrayOf()
     private var cover = byteArrayOf()
     private var duration = -1L
+    private var metadataRevision = 0L
     private var published = false
     private var pendingMetadata: MediaMetadata? = null
     private val refreshMetadata = Runnable { updateMetadata(pendingMetadata) }
@@ -40,11 +101,16 @@ internal class NowPlayingPublisher(
                 if (closed.get()) return
                 try {
                     bind(RootConnector.readMediaSession(lifetime).token)
-                    if (controller != null) publish(controller?.playbackState)
+                    // コールバックで即時反映されるため、定期ポーリング時は変化または周期同期時のみ送信する
+                    if (controller != null) publish(controller?.playbackState, force = false)
                 } catch (_: RuntimeException) {
                     bind(null)
                 }
-                if (!closed.get()) handler.postDelayed(this, 2000)
+                if (!closed.get()) {
+                    // セッション確立後はコールバック駆動のためポーリング間隔を広げてBinder IPCを削減する
+                    val delayMs = if (controller != null) ACTIVE_POLL_INTERVAL_MS else IDLE_POLL_INTERVAL_MS
+                    handler.postDelayed(this, delayMs)
+                }
             }
         }
 
@@ -73,7 +139,7 @@ internal class NowPlayingPublisher(
                     }
 
                     override fun onPlaybackStateChanged(state: PlaybackState?) {
-                        if (controller === next) publish(state)
+                        if (controller === next) publish(state, force = false)
                     }
 
                     override fun onSessionDestroyed() {
@@ -94,17 +160,34 @@ internal class NowPlayingPublisher(
                     metadata?.getText(key)?.toString()?.takeIf { it.isNotBlank() }
                 }
                 ?.take(1024) ?: ""
-        title = text(MediaMetadata.METADATA_KEY_TITLE, MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
-        artist =
+        val nextTitle = text(MediaMetadata.METADATA_KEY_TITLE, MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
+        val nextArtist =
             text(
                 MediaMetadata.METADATA_KEY_ARTIST,
                 MediaMetadata.METADATA_KEY_ALBUM_ARTIST,
                 MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE,
             )
-        album = text(MediaMetadata.METADATA_KEY_ALBUM)
-        duration = metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION)?.takeIf { it > 0 } ?: -1L
-        cover = artwork(metadata)
-        publish(controller?.playbackState)
+        val nextAlbum = text(MediaMetadata.METADATA_KEY_ALBUM)
+        val nextDuration = metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION)?.takeIf { it > 0 } ?: -1L
+        val nextCover = artwork(metadata)
+        val changed =
+            nextTitle != title ||
+                nextArtist != artist ||
+                nextAlbum != album ||
+                nextDuration != duration ||
+                !nextCover.contentEquals(cover)
+        if (changed) {
+            title = nextTitle
+            artist = nextArtist
+            album = nextAlbum
+            titleBytes = title.toByteArray(Charsets.UTF_8)
+            artistBytes = artist.toByteArray(Charsets.UTF_8)
+            albumBytes = album.toByteArray(Charsets.UTF_8)
+            duration = nextDuration
+            cover = nextCover
+            metadataRevision++
+        }
+        publish(controller?.playbackState, force = changed)
     }
 
     private fun artwork(metadata: MediaMetadata?): ByteArray {
@@ -140,28 +223,34 @@ internal class NowPlayingPublisher(
         }
     }
 
-    private fun publish(state: PlaybackState?) {
+    private fun publish(state: PlaybackState?, force: Boolean) {
         if (closed.get()) return
         if (title.isEmpty() && artist.isEmpty() && album.isEmpty() && cover.isEmpty() && !published)
             return
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val playing = state?.state == PlaybackState.STATE_PLAYING
         val position =
             NowPlayingPosition.estimate(
                 state?.position ?: -1L,
                 state?.lastPositionUpdateTime ?: 0L,
-                SystemClock.elapsedRealtime(),
+                nowElapsed,
                 state?.playbackSpeed ?: 0f,
-                state?.state == PlaybackState.STATE_PLAYING,
+                playing,
                 duration,
             )
+        if (!force && !publishPolicy.shouldPublish(metadataRevision, playing, position, nowElapsed)) {
+            return
+        }
         NativeSender.nowPlaying(
             instance,
-            title.toByteArray(Charsets.UTF_8),
-            artist.toByteArray(Charsets.UTF_8),
-            album.toByteArray(Charsets.UTF_8),
+            titleBytes,
+            artistBytes,
+            albumBytes,
             cover,
             position,
             duration,
         )
+        publishPolicy.recordPublished(metadataRevision, playing, position, nowElapsed)
         published = true
     }
 
@@ -177,5 +266,10 @@ internal class NowPlayingPublisher(
                 thread.quitSafely()
             }
         }
+    }
+
+    companion object {
+        private const val ACTIVE_POLL_INTERVAL_MS = 5_000L
+        private const val IDLE_POLL_INTERVAL_MS = 2_000L
     }
 }

@@ -23,6 +23,16 @@ class HomePodRoutes : MediaRoute2ProviderService(), BridgeState.Observer {
     private var creating: Boolean = false
     private var destroyed: Boolean = false
     private val lastIds: MutableSet<String?> = HashSet<String?>()
+    // 最後にnotifyRoutes()へ配信したルート構成を保持し、無変化時の無駄なBinder IPCを抑える
+    private var lastPublishedRoutesKey: PublishedRoutesKey? = null
+
+    private data class PublishedRoutesKey(
+        val receivers: List<Receiver?>,
+        val selectedId: String?,
+        val connected: Boolean,
+        val volume: Int,
+        val castCategories: Set<String?>,
+    )
 
     override fun onCreate() {
         super.onCreate()
@@ -53,45 +63,62 @@ class HomePodRoutes : MediaRoute2ProviderService(), BridgeState.Observer {
 
     override fun changed() {
         if (destroyed || !RootConnector.supportedOnPlatform) return
-        val routes = ArrayList<MediaRoute2Info?>()
+        val currentReceivers = BridgeState.receivers ?: emptyList()
         lastIds.clear()
-        for (receiver in BridgeState.receivers!!) {
-            lastIds.add(receiver!!.id)
-            val builder =
-                android.media.MediaRoute2Info.Builder(receiver!!.id!!, receiver!!.name!!)
-                    .addFeature(MediaRoute2Info.FEATURE_LIVE_AUDIO)
-                    .addFeature(MediaRoute2Info.FEATURE_REMOTE_PLAYBACK)
-                    .addFeature(MediaRoute2Info.FEATURE_REMOTE_AUDIO_PLAYBACK)
-                    .addFeature(HomePodRoutes.FEATURE)
-                    .setType(MediaRoute2Info.TYPE_REMOTE_SPEAKER)
-                    .setDescription(getString(R.string.route_description))
-                    .setConnectionState(
-                        if (BridgeState.connected && receiver == BridgeState.selected)
-                            MediaRoute2Info.CONNECTION_STATE_CONNECTED
-                        else MediaRoute2Info.CONNECTION_STATE_DISCONNECTED
-                    )
-                    .setVolumeHandling(MediaRoute2Info.PLAYBACK_VOLUME_VARIABLE)
-                    .setVolumeMax(100)
-                    .setVolume(BridgeState.volume)
-            for (category in BridgeState.castCategories) builder.addFeature(category!!)
-            // AndroidX drops framework routes lacking its descriptor metadata before a chooser sees
-            // them.
-            val extras = Bundle()
-            extras.putBundle("androidx.mediarouter.media.KEY_EXTRAS", Bundle.EMPTY)
-            extras.putInt("androidx.mediarouter.media.KEY_DEVICE_TYPE", 2)
-            extras.putInt("androidx.mediarouter.media.KEY_PLAYBACK_TYPE", 1)
-            extras.putString("androidx.mediarouter.media.KEY_ORIGINAL_ROUTE_ID", receiver!!.id)
-            val filters = ArrayList<IntentFilter?>()
-            for (category in BridgeState.castCategories) {
+        for (receiver in currentReceivers) lastIds.add(receiver!!.id)
+        val routesKey =
+            PublishedRoutesKey(
+                receivers = ArrayList(currentReceivers),
+                selectedId = BridgeState.selected?.id,
+                connected = BridgeState.connected,
+                volume = BridgeState.volume,
+                castCategories = HashSet(BridgeState.castCategories),
+            )
+        if (routesKey != lastPublishedRoutesKey) {
+            lastPublishedRoutesKey = routesKey
+            val routes = ArrayList<MediaRoute2Info?>(currentReceivers.size)
+            val categories = BridgeState.castCategories
+            val sharedFilters = ArrayList<IntentFilter?>(categories.size)
+            for (category in categories) {
                 val filter = IntentFilter()
                 filter.addCategory(category)
-                filters.add(filter)
+                sharedFilters.add(filter)
             }
-            extras.putParcelableArrayList("androidx.mediarouter.media.KEY_CONTROL_FILTERS", filters)
-            builder.setExtras(extras)
-            routes.add(builder.build())
+            val description = getString(R.string.route_description)
+            for (receiver in currentReceivers) {
+                val builder =
+                    android.media.MediaRoute2Info.Builder(receiver!!.id!!, receiver.name!!)
+                        .addFeature(MediaRoute2Info.FEATURE_LIVE_AUDIO)
+                        .addFeature(MediaRoute2Info.FEATURE_REMOTE_PLAYBACK)
+                        .addFeature(MediaRoute2Info.FEATURE_REMOTE_AUDIO_PLAYBACK)
+                        .addFeature(HomePodRoutes.FEATURE)
+                        .setType(MediaRoute2Info.TYPE_REMOTE_SPEAKER)
+                        .setDescription(description)
+                        .setConnectionState(
+                            if (BridgeState.connected && receiver == BridgeState.selected)
+                                MediaRoute2Info.CONNECTION_STATE_CONNECTED
+                            else MediaRoute2Info.CONNECTION_STATE_DISCONNECTED,
+                        )
+                        .setVolumeHandling(MediaRoute2Info.PLAYBACK_VOLUME_VARIABLE)
+                        .setVolumeMax(100)
+                        .setVolume(BridgeState.volume)
+                for (category in categories) builder.addFeature(category!!)
+                // AndroidX drops framework routes lacking its descriptor metadata before a chooser sees
+                // them.
+                val extras = Bundle()
+                extras.putBundle("androidx.mediarouter.media.KEY_EXTRAS", Bundle.EMPTY)
+                extras.putInt("androidx.mediarouter.media.KEY_DEVICE_TYPE", 2)
+                extras.putInt("androidx.mediarouter.media.KEY_PLAYBACK_TYPE", 1)
+                extras.putString("androidx.mediarouter.media.KEY_ORIGINAL_ROUTE_ID", receiver.id)
+                extras.putParcelableArrayList(
+                    "androidx.mediarouter.media.KEY_CONTROL_FILTERS",
+                    ArrayList(sharedFilters),
+                )
+                builder.setExtras(extras)
+                routes.add(builder.build())
+            }
+            notifyRoutes(routes)
         }
-        notifyRoutes(routes)
         if (session != null && session!!.getVolume() != BridgeState.volume) {
             session =
                 android.media.RoutingSessionInfo.Builder(session!!)

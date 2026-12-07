@@ -180,19 +180,25 @@ class VectorModule : XposedModule() {
                     if (client == null || client.isEmpty() || RootProtocol.PACKAGE == client) return
                     try {
                         val all = Reflect.callMethod(param.thisObject, "getAllRoutes")
-                        if (all !is MutableList<*>) return
-                        val merged = LinkedHashMap<String?, MediaRoute2Info?>()
-                        for (route in original) if (route is MediaRoute2Info)
-                            merged.put(route.getId(), route)
+                        if (all !is MutableList<*> || all.isEmpty()) return
+                        // 非ブリッジ経路でリフレクションやMap/List確保を一切行わない高速パス
+                        var extras: ArrayList<MediaRoute2Info>? = null
                         for (route in all) {
                             if (route !is MediaRoute2Info) continue
-                            if (
-                                "net.ryuya_dev.homepodbridge" == VectorModule.providerPackage(route) &&
-                                    route.getFeatures().contains("net.ryuya_dev.homepodbridge.AIRPLAY")
-                            )
-                                merged.putIfAbsent(route.getId(), route)
+                            if (!route.getFeatures().contains(HomePodRoutes.FEATURE)) continue
+                            if (RootProtocol.PACKAGE != VectorModule.providerPackage(route)) continue
+                            if (extras == null) extras = ArrayList(2)
+                            extras.add(route)
                         }
-                        param.setResult(ArrayList<MediaRoute2Info?>(merged.values))
+                        if (extras == null) return
+                        val merged = LinkedHashMap<String?, MediaRoute2Info?>(original.size + extras.size)
+                        for (route in original) if (route is MediaRoute2Info)
+                            merged.put(route.getId(), route)
+                        var appended = false
+                        for (route in extras) {
+                            if (merged.putIfAbsent(route.getId(), route) == null) appended = true
+                        }
+                        if (appended) param.setResult(ArrayList<MediaRoute2Info?>(merged.values))
                     } catch (ignored: Throwable) {
                         // ROM signatures may change. Preserve the original result on failure.
                     }

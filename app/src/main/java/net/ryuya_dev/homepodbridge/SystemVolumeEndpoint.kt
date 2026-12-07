@@ -324,21 +324,30 @@ class SystemVolumeEndpoint(context: Context, callback: IBinder) : AutoCloseable 
     fun enableOwnedIcon(rows: Any?): Any? {
         if (closed || rows !is MutableList<*>) return rows
         try {
-            val updated = ArrayList<Any?>(rows)
-            for (i in updated.indices) {
-                val row = updated.get(i)
+            // 該当ストリームが含まれる場合のみリストとRowを複製し、無関係な音量更新での状態再構築を防ぐ
+            var updated: ArrayList<Any?>? = null
+            for (i in rows.indices) {
+                val row = rows.get(i)
                 val stream: Int = VolumeUiSymbols.callMethod(row, "getStreamType") as Int
                 if (!volumeIcons.owns(stream)) continue
+                val alreadyClickable =
+                    try {
+                        VolumeUiSymbols.callMethod(row, "isIconClickable") as? Boolean == true
+                    } catch (_: Throwable) {
+                        false
+                    }
+                if (alreadyClickable) continue
                 val builder =
                     VolumeUiSymbols.findClass(
                         row!!.javaClass.compatibleName() + "\$Builder",
-                        row!!.javaClass.getClassLoader(),
+                        row.javaClass.getClassLoader(),
                     )
                 val copy = VolumeUiSymbols.newInstance(builder, row)
                 VolumeUiSymbols.callMethod(copy, "isIconClickable", true)
+                if (updated == null) updated = ArrayList<Any?>(rows)
                 updated.set(i, VolumeUiSymbols.callMethod(copy, "build"))
             }
-            return updated
+            return updated ?: rows
         } catch (ignored: Throwable) {
             return rows
         }

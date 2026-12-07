@@ -35,16 +35,81 @@ struct Engine {
     std::atomic<bool> inputReady{false};
     std::mutex diagnosticMutex;
     std::string diagnostic;
-    std::string statistics;
     jint timing[8] = {0, 0, -1, 0, 0, 0, -1, 0}; // requested / effective target / reported minimum / fallback
     jint rejection[2] = {0, 0}; // receiver stream response / terminal refusal
     jlong network[17] = {0,0,0,-1,-1,0,-1,-1,-1,0,-1,-1,0,0,0,0,0};
     jlong metadataStatus[3] = {0, 0, 0};
     uint64_t metadataApplied = 0;
     jlong pipeline[13] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -1, -1};
+    // リアルタイム音声スレッド上での毎秒の文字列生成（ヒープ確保）を避けるため、PODスナップショットのみ保持する
+    struct StatisticsSnapshot {
+        bool valid = false;
+        uint32_t packetFrames = 0;
+        size_t queueFrames = 0;
+        jint timing[8] = {0, 0, -1, 0, 0, 0, -1, 0};
+        uint64_t underrunFrames = 0;
+        uint64_t bufferingFrames = 0;
+        uint64_t rebuffers = 0;
+        size_t adaptiveReserveFrames = 0;
+        uint64_t adaptiveChanges = 0;
+        uint64_t trimmedSilentFrames = 0;
+        uint64_t backpressure = 0;
+        uint64_t rawAudioBytes = 0;
+        uint64_t encodedAudioBytes = 0;
+        uint64_t maximumEncodeMicros = 0;
+        int64_t minimumHandoffLeadMicros = 0;
+        int64_t lastHandoffLeadMicros = 0;
+        uint64_t lateHandoffPackets = 0;
+        uint64_t measuredHandoffPackets = 0;
+        jlong network[17] = {0,0,0,-1,-1,0,-1,-1,-1,0,-1,-1,0,0,0,0,0};
+    } statsSnapshot;
     std::atomic<uint64_t> backpressure{0};
     std::thread worker;
 };
+
+std::string formatStatistics(const Engine::StatisticsSnapshot& s) {
+    if (!s.valid) return {};
+    std::string out;
+    out.reserve(1024);
+    out += "packetFrames=" + std::to_string(s.packetFrames)
+        + " queueFrames=" + std::to_string(s.queueFrames)
+        + " requestedLatencyMs=" + std::to_string(s.timing[0])
+        + " targetLatencyMs=" + std::to_string(s.timing[1])
+        + " receiverMinimumMs=" + std::to_string(s.timing[2])
+        + " advertisedMinimumMs=" + std::to_string(s.timing[4])
+        + " advertisedMaximumMs=" + std::to_string(s.timing[5])
+        + " receiverMaximumMs=" + std::to_string(s.timing[6])
+        + " independentTiming=" + std::to_string(s.timing[7])
+        + " latencyCompatibility=" + std::to_string(s.timing[3])
+        + " underrunFrames=" + std::to_string(s.underrunFrames)
+        + " bufferingFrames=" + std::to_string(s.bufferingFrames)
+        + " rebuffers=" + std::to_string(s.rebuffers)
+        + " adaptiveReserveFrames=" + std::to_string(s.adaptiveReserveFrames)
+        + " adaptiveChanges=" + std::to_string(s.adaptiveChanges)
+        + " trimmedSilentFrames=" + std::to_string(s.trimmedSilentFrames)
+        + " backpressure=" + std::to_string(s.backpressure)
+        + " rawAudioBytes=" + std::to_string(s.rawAudioBytes)
+        + " encodedAudioBytes=" + std::to_string(s.encodedAudioBytes)
+        + " maximumEncodeMicros=" + std::to_string(s.maximumEncodeMicros)
+        + " minimumHandoffLeadMicros=" + std::to_string(s.minimumHandoffLeadMicros)
+        + " lastHandoffLeadMicros=" + std::to_string(s.lastHandoffLeadMicros)
+        + " lateHandoffPackets=" + std::to_string(s.lateHandoffPackets)
+        + " measuredHandoffPackets=" + std::to_string(s.measuredHandoffPackets)
+        + " udpSends=" + std::to_string(s.network[0])
+        + " udpErrors=" + std::to_string(s.network[1])
+        + " sendCallMaxUs=" + std::to_string(s.network[2])
+        + " udpOutQueueBytes=" + std::to_string(s.network[3])
+        + " txSamples=" + std::to_string(s.network[5])
+        + " callToDriverP95Us=" + std::to_string(s.network[7])
+        + " schedulerToDriverP95Us=" + std::to_string(s.network[8])
+        + " priorityRequested=" + std::to_string(s.network[9])
+        + " socketTos=" + std::to_string(s.network[10])
+        + " socketPriority=" + std::to_string(s.network[11])
+        + " resendRequested=" + std::to_string(s.network[14])
+        + " resendServed=" + std::to_string(s.network[15])
+        + " resendMissing=" + std::to_string(s.network[16]);
+    return out;
+}
 std::mutex engineMutex;
 std::shared_ptr<Engine> current;
 std::mutex codecProbeMutex;
@@ -193,43 +258,26 @@ Java_net_ryuya_1dev_homepodbridge_NativeSender_start(JNIEnv* env, jclass, jstrin
                     engine->network[14]=jlong(sender.requestedResendPackets());
                     engine->network[15]=jlong(sender.servedResendPackets());
                     engine->network[16]=jlong(sender.missingResendPackets());
-                    engine->statistics = "packetFrames=" + std::to_string(sender.audioPacketFrames())
-                        + " queueFrames=" + std::to_string(engine->ring.availableRead() / 2)
-                        + " requestedLatencyMs=" + std::to_string(engine->timing[0])
-                        + " targetLatencyMs=" + std::to_string(engine->timing[1])
-                        + " receiverMinimumMs=" + std::to_string(engine->timing[2])
-                        + " advertisedMinimumMs=" + std::to_string(engine->timing[4])
-                        + " advertisedMaximumMs=" + std::to_string(engine->timing[5])
-                        + " receiverMaximumMs=" + std::to_string(engine->timing[6])
-                        + " independentTiming=" + std::to_string(engine->timing[7])
-                        + " latencyCompatibility=" + std::to_string(engine->timing[3])
-                        + " underrunFrames=" + std::to_string(sender.inputUnderrunFrames())
-                        + " bufferingFrames=" + std::to_string(sender.bufferingFrames())
-                        + " rebuffers=" + std::to_string(sender.rebufferCount())
-                        + " adaptiveReserveFrames=" + std::to_string(sender.inputBufferFrames())
-                        + " adaptiveChanges=" + std::to_string(sender.adaptiveBufferChanges())
-                        + " trimmedSilentFrames=" + std::to_string(sender.trimmedSilentFrames())
-                        + " backpressure=" + std::to_string(engine->backpressure.load())
-                        + " rawAudioBytes=" + std::to_string(sender.rawAudioBytes())
-                        + " encodedAudioBytes=" + std::to_string(sender.encodedAudioBytes())
-                        + " maximumEncodeMicros=" + std::to_string(sender.maximumEncodeMicros());
-                    engine->statistics += " minimumHandoffLeadMicros=" + std::to_string(sender.minimumHandoffLeadMicros())
-                        + " lastHandoffLeadMicros=" + std::to_string(sender.lastHandoffLeadMicros())
-                        + " lateHandoffPackets=" + std::to_string(sender.lateHandoffPackets())
-                        + " measuredHandoffPackets=" + std::to_string(sender.measuredHandoffPackets());
-                    engine->statistics += " udpSends=" + std::to_string(network[0])
-                        + " udpErrors=" + std::to_string(network[1])
-                        + " sendCallMaxUs=" + std::to_string(network[2])
-                        + " udpOutQueueBytes=" + std::to_string(network[3])
-                        + " txSamples=" + std::to_string(network[5])
-                        + " callToDriverP95Us=" + std::to_string(network[7])
-                        + " schedulerToDriverP95Us=" + std::to_string(network[8])
-                        + " priorityRequested=" + std::to_string(network[9])
-                        + " socketTos=" + std::to_string(network[10])
-                        + " socketPriority=" + std::to_string(network[11])
-                        + " resendRequested=" + std::to_string(sender.requestedResendPackets())
-                        + " resendServed=" + std::to_string(sender.servedResendPackets())
-                        + " resendMissing=" + std::to_string(sender.missingResendPackets());
+                    auto& snap = engine->statsSnapshot;
+                    snap.valid = true;
+                    snap.packetFrames = sender.audioPacketFrames();
+                    snap.queueFrames = engine->ring.availableRead() / 2;
+                    std::copy(std::begin(engine->timing), std::end(engine->timing), snap.timing);
+                    snap.underrunFrames = sender.inputUnderrunFrames();
+                    snap.bufferingFrames = sender.bufferingFrames();
+                    snap.rebuffers = sender.rebufferCount();
+                    snap.adaptiveReserveFrames = sender.inputBufferFrames();
+                    snap.adaptiveChanges = sender.adaptiveBufferChanges();
+                    snap.trimmedSilentFrames = sender.trimmedSilentFrames();
+                    snap.backpressure = engine->backpressure.load();
+                    snap.rawAudioBytes = sender.rawAudioBytes();
+                    snap.encodedAudioBytes = sender.encodedAudioBytes();
+                    snap.maximumEncodeMicros = sender.maximumEncodeMicros();
+                    snap.minimumHandoffLeadMicros = sender.minimumHandoffLeadMicros();
+                    snap.lastHandoffLeadMicros = sender.lastHandoffLeadMicros();
+                    snap.lateHandoffPackets = sender.lateHandoffPackets();
+                    snap.measuredHandoffPackets = sender.measuredHandoffPackets();
+                    std::copy(std::begin(engine->network), std::end(engine->network), snap.network);
                     nextStatistics = now + std::chrono::seconds(1);
                 }
             }
@@ -308,8 +356,14 @@ extern "C" JNIEXPORT jstring JNICALL
 Java_net_ryuya_1dev_homepodbridge_NativeSender_diagnostic(JNIEnv* env, jclass) {
     auto engine = getEngine();
     if (!engine) return env->NewStringUTF("No sender instance");
-    std::lock_guard<std::mutex> lock(engine->diagnosticMutex);
-    std::string result = engine->diagnostic + "\n" + engine->statistics;
+    std::string diag;
+    Engine::StatisticsSnapshot snap;
+    {
+        std::lock_guard<std::mutex> lock(engine->diagnosticMutex);
+        diag = engine->diagnostic;
+        snap = engine->statsSnapshot;
+    }
+    std::string result = diag + "\n" + formatStatistics(snap);
     return env->NewStringUTF(result.c_str());
 }
 

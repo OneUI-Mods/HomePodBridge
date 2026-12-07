@@ -918,6 +918,8 @@ class MainActivity : AppCompatActivity(), BridgeState.Observer {
         exactVolume!!.setEnabled(connected)
     }
 
+    override fun wantsTimingUpdates(): Boolean = true
+
     override fun timingChanged() {
         updateConnectionStatus()
         if (captureTiming == null) return

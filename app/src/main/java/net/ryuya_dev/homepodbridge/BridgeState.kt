@@ -15,7 +15,7 @@ object BridgeState {
     const val MUSIC: String = "com.apple.android.music"
     const val PACKAGE: String = "net.ryuya_dev.homepodbridge"
 
-    private val MAIN: Handler = Handler(Looper.getMainLooper())
+    private val MAIN: Handler by lazy { Handler(Looper.getMainLooper()) }
     private val OBSERVERS: MutableList<BridgeState.Observer?> = ArrayList<BridgeState.Observer?>()
     @JvmField var receivers: MutableList<Receiver?>? = java.util.List.of<Receiver?>()
     @JvmField val castCategories: MutableSet<String?> = LinkedHashSet<String?>()
@@ -33,16 +33,25 @@ object BridgeState {
     @JvmField var status: Int = R.string.idle
     @JvmField var receiverRejection: ReceiverRejection? = ReceiverRejection.NONE
 
+    @JvmField @Volatile var timingObserverCount: Int = 0
+
     @JvmStatic
     fun observe(observer: BridgeState.Observer) {
         BridgeState.OBSERVERS.add(observer)
+        if (observer.wantsTimingUpdates()) timingObserverCount++
         observer.changed()
     }
 
     @JvmStatic
     fun remove(observer: BridgeState.Observer?) {
-        BridgeState.OBSERVERS.remove(observer)
+        if (BridgeState.OBSERVERS.remove(observer) && observer?.wantsTimingUpdates() == true) {
+            timingObserverCount = (timingObserverCount - 1).coerceAtLeast(0)
+        }
     }
+
+    /** UI画面などのタイミング監視オブザーバが接続中かどうかを返す。 */
+    @JvmStatic
+    fun hasTimingObserver(): Boolean = timingObserverCount > 0
 
     @JvmStatic
     fun publish() {
@@ -79,5 +88,8 @@ object BridgeState {
         fun changed()
 
         fun timingChanged() {}
+
+        /** 詳細なタイミング統計（2秒間隔更新）を必要とするUIオブザーバのみtrueを返す。 */
+        fun wantsTimingUpdates(): Boolean = false
     }
 }

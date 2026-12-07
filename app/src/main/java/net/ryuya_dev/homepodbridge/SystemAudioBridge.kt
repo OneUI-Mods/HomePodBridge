@@ -19,6 +19,7 @@ import android.os.ParcelFileDescriptor.AutoCloseOutputStream
 import android.os.Parcelable
 import android.os.Process
 import android.os.RemoteException
+import android.os.SystemClock
 import android.util.Log
 import net.ryuya_dev.homepodbridge.hook.Hooks
 import net.ryuya_dev.homepodbridge.hook.Reflect
@@ -44,6 +45,9 @@ class SystemAudioBridge(context: Context, modulePath: String?) : Binder() {
     private val transactions = ReentrantLock()
     private val audioWorkers = AtomicInteger()
     private var retired = false
+    // 毎秒のBinderトランザクションでPackageManagerServiceへ署名照会IPCを繰り返さないための短期キャッシュ
+    private var verifiedCallerUid: Int = -1
+    private var verifiedCallerAtElapsed: Long = Long.MIN_VALUE
 
     fun tryRetire(save: () -> Unit): Boolean {
         if (!transactions.tryLock()) return false
@@ -91,23 +95,7 @@ class SystemAudioBridge(context: Context, modulePath: String?) : Binder() {
         )
             return super.onTransact(code, data, reply, flags)
         data.enforceInterface(RootProtocol.DESCRIPTOR)
-        try {
-            val app = context.getPackageManager().getApplicationInfo(RootProtocol.PACKAGE, 0)
-            val installed =
-                context
-                    .getPackageManager()
-                    .getPackageInfo(RootProtocol.PACKAGE, PackageManager.GET_SIGNING_CERTIFICATES)
-            if (
-                Binder.getCallingUid() != app.uid ||
-                    installed.signingInfo == null ||
-                    !moduleSignatures.contentEquals(
-                        installed!!.signingInfo!!.getApkContentsSigners()
-                    )
-            )
-                throw SecurityException("Caller is not the installed module")
-        } catch (e: NameNotFoundException) {
-            throw SecurityException("Module not installed")
-        }
+        verifyCaller()
         check(!retired) { "Bridge has been updated; request registration again" }
         val client = data.readStrongBinder()
         requireNotNull(client) { "Client lifetime token required" }
@@ -233,8 +221,47 @@ class SystemAudioBridge(context: Context, modulePath: String?) : Binder() {
         return true
     }
 
+    /** 呼び出し元UIDとAPK署名を検証する。同一UIDの連続呼び出しは30秒間キャッシュしてIPC負荷を抑える。 */
+    private fun verifyCaller() {
+        val callingUid = Binder.getCallingUid()
+        val nowElapsed = SystemClock.elapsedRealtime()
+        if (
+            verifiedCallerUid > 0 &&
+                callingUid == verifiedCallerUid &&
+                nowElapsed - verifiedCallerAtElapsed in 0L until CALLER_VERIFY_CACHE_MS
+        ) {
+            return
+        }
+        try {
+            val installed =
+                context
+                    .getPackageManager()
+                    .getPackageInfo(RootProtocol.PACKAGE, PackageManager.GET_SIGNING_CERTIFICATES)
+            val expectedUid = installed.applicationInfo?.uid ?: -1
+            if (
+                expectedUid <= 0 ||
+                    callingUid != expectedUid ||
+                    installed.signingInfo == null ||
+                    !moduleSignatures.contentEquals(
+                        installed.signingInfo!!.getApkContentsSigners(),
+                    )
+            ) {
+                verifiedCallerUid = -1
+                verifiedCallerAtElapsed = Long.MIN_VALUE
+                throw SecurityException("Caller is not the installed module")
+            }
+            verifiedCallerUid = expectedUid
+            verifiedCallerAtElapsed = nowElapsed
+        } catch (e: NameNotFoundException) {
+            verifiedCallerUid = -1
+            verifiedCallerAtElapsed = Long.MIN_VALUE
+            throw SecurityException("Module not installed")
+        }
+    }
+
     @Throws(NameNotFoundException::class)
     private fun appUid(): Int {
+        if (verifiedCallerUid > 0) return verifiedCallerUid
         return context.getPackageManager().getApplicationInfo(RootProtocol.PACKAGE, 0).uid
     }
 
@@ -683,5 +710,9 @@ class SystemAudioBridge(context: Context, modulePath: String?) : Binder() {
                 }
             }
         }
+    }
+
+    companion object {
+        private const val CALLER_VERIFY_CACHE_MS = 30_000L
     }
 }

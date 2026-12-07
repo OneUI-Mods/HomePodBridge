@@ -12,21 +12,35 @@ import android.os.Looper
 import android.os.RemoteException
 
 class SystemBridgeProvider : ContentProvider() {
+    private val main: Handler = Handler(Looper.getMainLooper())
+    @Volatile private var cachedSystemUiUid: Int = -1
+
     override fun onCreate(): Boolean {
         return true
     }
 
+    private fun resolveSystemUiUid(): Int {
+        val cached = cachedSystemUiUid
+        if (cached > 0) return cached
+        val uid =
+            getContext()!!.getPackageManager().getApplicationInfo("com.android.systemui", 0).uid
+        cachedSystemUiUid = uid
+        return uid
+    }
+
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
         try {
-            val systemUi =
-                getContext()!!.getPackageManager().getApplicationInfo("com.android.systemui", 0).uid
-            if (Binder.getCallingUid() != systemUi)
-                throw SecurityException("Only SystemUI can control routes")
+            val callingUid = Binder.getCallingUid()
+            if (callingUid != resolveSystemUiUid()) {
+                // UIDが変わっていた場合に備えて1度だけ再照会して検証する
+                cachedSystemUiUid = -1
+                if (callingUid != resolveSystemUiUid())
+                    throw SecurityException("Only SystemUI can control routes")
+            }
             if ("register" == method && extras != null) {
                 RootConnector.register(extras.getBinder("bridge"))
                 return Bundle.EMPTY
             }
-            val main = Handler(Looper.getMainLooper())
             if ("select" == method && extras != null) {
                 val source = extras.getString("source")
                 val route = extras.getString("route")

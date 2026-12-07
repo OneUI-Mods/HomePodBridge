@@ -95,8 +95,7 @@ class Discovery(context: Context, listener: Discovery.Listener) : AutoCloseable 
 
                 override fun onServiceLost() {
                     if (!active) return
-                    receivers.remove(key)
-                    publish()
+                    if (receivers.remove(key) != null) publish()
                 }
 
                 override fun onServiceUpdated(service: NsdServiceInfo) {
@@ -107,6 +106,9 @@ class Discovery(context: Context, listener: Discovery.Listener) : AutoCloseable 
                             Receiver.from(key, address, service.getPort(), service.getAttributes())
                         if (found != null) break
                     }
+                    // 定期的なmDNS TTL更新等で解決結果が変わっていない場合は再通知・再描画を抑止する
+                    val previous = receivers[key]
+                    if (previous == found) return
                     if (found == null) receivers.remove(key) else receivers.put(key, found)
                     publish()
                 }
@@ -126,8 +128,7 @@ class Discovery(context: Context, listener: Discovery.Listener) : AutoCloseable 
             try {
                 nsd.unregisterServiceInfoCallback(callback)
             } catch (ignored: RuntimeException) {}
-        receivers.remove(key)
-        publish()
+        if (receivers.remove(key) != null) publish()
     }
 
     private fun publish() {

@@ -52,6 +52,9 @@ object DexSymbols {
     private data class Snapshot(val epoch: Long, val groups: List<Group>)
 
     @Volatile private var snapshot = Snapshot(0, emptyList())
+
+    /** 現在のスナップショット世代番号を返す（呼び出し元のフィールドキャッシュ無効化用）。 */
+    internal fun snapshotEpoch(): Long = snapshot.epoch
     @Volatile private var configured = false
     @Volatile private var prepared = false
     @Volatile private var reviewedHost = false
