@@ -290,8 +290,11 @@ class CaptureService : Service() {
         val settings: StreamSettings? =
             if (forceDedicated) savedSettings!!.withWholeDevice(testWhole)
             else if (zeroProbe) savedSettings!!.withWholeDevice(true) else savedSettings
+        val dedicatedHalSupported = RootHalInput.isDedicatedHalAvailable()
         var dedicatedHal: Boolean =
-            systemMode && (forceDedicated || (!zeroProbe && settings!!.effectiveDedicatedCapture()))
+            systemMode &&
+                (forceDedicated ||
+                    (!zeroProbe && settings!!.effectiveDedicatedCapture() && dedicatedHalSupported))
         setBackend(
             token,
             if (dedicatedHal) BridgeState.CaptureBackend.CHECKING
@@ -344,6 +347,8 @@ class CaptureService : Service() {
             }
             connection.mark(ConnectionTiming.Stage.NETWORK)
             var rootInput: PcmPipe? = null
+            var recorderResampler: PcmResampler? = null
+            var recorderRawPcm: ByteBuffer? = null
             if (dedicatedHal) {
                 try {
                     if (
@@ -367,7 +372,9 @@ class CaptureService : Service() {
             connection.mark(ConnectionTiming.Stage.SENDER)
             startSender(receiver, settings!!, dedicatedHal, networkSettings!!)
             if (dedicatedHal) {
-                var shortPeriodActive = settings!!.effectiveShortMixerPeriod()
+                var shortPeriodActive =
+                    settings!!.effectiveShortMixerPeriod() &&
+                        RootHalInput.isShortMixerPeriodAvailable()
                 try {
                     zeroHal =
                         try {
@@ -443,7 +450,9 @@ class CaptureService : Service() {
                 val input = AutoCloseInputStream(pipe)
                 rootInput = PcmPipe(input.getChannel(), opened.timed)
                 if (
-                    settings!!.effectiveDeviceBuffer() &&
+                    dedicatedHalSupported &&
+                        RootHalInput.isShortMixerPeriodAvailable() &&
+                        settings!!.effectiveDeviceBuffer() &&
                         !deviceBufferSuppressed &&
                         opened.registration != null
                 ) {
@@ -498,39 +507,60 @@ class CaptureService : Service() {
                         .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
                 else captureBuilder.addMatchingUid(musicUid)
                 val capture = captureBuilder.build()
-                val format =
-                    android.media.AudioFormat.Builder()
-                        .setSampleRate(44100)
-                        .setChannelMask(AudioFormat.CHANNEL_IN_STEREO)
-                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                        .build()
-                val minimum =
-                    AudioRecord.getMinBufferSize(
-                        44100,
-                        AudioFormat.CHANNEL_IN_STEREO,
-                        AudioFormat.ENCODING_PCM_16BIT,
-                    )
-                recorder =
-                    android.media.AudioRecord.Builder()
-                        .setAudioFormat(format)
-                        .setAudioPlaybackCaptureConfig(capture)
-                        .setBufferSizeInBytes(max(settings!!.samplesPerRead() * 2, minimum))
-                        .build()
-                check(recorder.getState() == AudioRecord.STATE_INITIALIZED) {
-                    "Recorder unavailable"
+                fun createProjectionRecorder(sampleRate: Int): AudioRecord? {
+                    val format =
+                        android.media.AudioFormat.Builder()
+                            .setSampleRate(sampleRate)
+                            .setChannelMask(AudioFormat.CHANNEL_IN_STEREO)
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .build()
+                    val minimum =
+                        AudioRecord.getMinBufferSize(
+                            sampleRate,
+                            AudioFormat.CHANNEL_IN_STEREO,
+                            AudioFormat.ENCODING_PCM_16BIT,
+                        )
+                    val targetBytes = max(1, sampleRate * settings!!.effectiveBlockMs() / 1000) * 4
+                    val candidate =
+                        android.media.AudioRecord.Builder()
+                            .setAudioFormat(format)
+                            .setAudioPlaybackCaptureConfig(capture)
+                            .setBufferSizeInBytes(max(targetBytes, minimum))
+                            .build()
+                    if (candidate.getState() != AudioRecord.STATE_INITIALIZED) {
+                        candidate.release()
+                        return null
+                    }
+                    candidate.startRecording()
+                    if (candidate.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) {
+                        candidate.release()
+                        return null
+                    }
+                    return candidate
                 }
-                recorder.startRecording()
-                check(recorder.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) {
-                    "Capture unavailable"
+                var projectionRate = PcmResampler.TARGET_RATE
+                recorder = createProjectionRecorder(PcmResampler.TARGET_RATE)
+                if (recorder == null) {
+                    // r_submix が 48000 Hz 固定の端末向けフォールバック
+                    projectionRate = PcmResampler.FALLBACK_RATE
+                    recorder = createProjectionRecorder(PcmResampler.FALLBACK_RATE)
+                }
+                check(recorder != null) { "Recorder unavailable" }
+                if (projectionRate != PcmResampler.TARGET_RATE) {
+                    val rawBytes = max(1, projectionRate * settings!!.effectiveBlockMs() / 1000) * 4
+                    recorderResampler = PcmResampler(projectionRate, PcmResampler.TARGET_RATE)
+                    recorderRawPcm = ByteBuffer.allocateDirect(rawBytes).order(ByteOrder.LITTLE_ENDIAN)
                 }
             }
             connection.mark(ConnectionTiming.Stage.CAPTURE)
             if (startingPacketFrames != settings!!.packetFramesForBackend(dedicatedHal))
                 startSender(receiver, settings!!, dedicatedHal, networkSettings!!)
             NativeSender.inputReady()
-            val pcm =
-                ByteBuffer.allocateDirect(settings!!.samplesPerRead() * 2)
-                    .order(ByteOrder.LITTLE_ENDIAN)
+            val pcmCapacity =
+                if (recorderResampler != null && recorderRawPcm != null)
+                    max(settings!!.samplesPerRead() * 2, recorderResampler.maxOutputBytes(recorderRawPcm.capacity()))
+                else settings!!.samplesPerRead() * 2
+            val pcm = ByteBuffer.allocateDirect(pcmCapacity).order(ByteOrder.LITTLE_ENDIAN)
             val deadline: Long = System.nanoTime() + 20000000000L
             var nextTiming: Long = 0
             while (generation.get() == token) {
@@ -609,7 +639,16 @@ class CaptureService : Service() {
                 }
                 val read: Int =
                     if (rootInput != null) rootInput.read(pcm)
-                    else recorder!!.read(pcm, pcm.capacity(), AudioRecord.READ_NON_BLOCKING)
+                    else if (recorderResampler != null && recorderRawPcm != null) {
+                        val rawRead =
+                            recorder!!.read(
+                                recorderRawPcm,
+                                recorderRawPcm.capacity(),
+                                AudioRecord.READ_NON_BLOCKING,
+                            )
+                        if (rawRead <= 0) rawRead
+                        else recorderResampler.process(recorderRawPcm, rawRead, pcm)
+                    } else recorder!!.read(pcm, pcm.capacity(), AudioRecord.READ_NON_BLOCKING)
                 if (dedicatedHal) halPendingFrames = rootInput!!.pendingFrames()
                 if (read < 0) {
                     failure = R.string.capture_failed

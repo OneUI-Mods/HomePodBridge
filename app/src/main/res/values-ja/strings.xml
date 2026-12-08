@@ -65,7 +65,7 @@
     <string name="compressed_audio">音声データを削減・ロスレスALAC</string>
     <string name="compressed_audio_description">ONは音声の値を変えずに圧縮し、OFFは従来の非圧縮ALACに戻します。音声モードとは独立しています。削減量は音の内容により異なり、遅延が減るとは限りません。変更時は音量0%で再接続します。</string>
     <string name="tuning_description">遅延とバッファを細かく調整します。適用時は両方の音声モードをOFFにし、圧縮の選択は保持します。</string>
-    <string name="low_latency_description">取り込み2 ms・受信目標50 msです。短すぎる目標値では、接続できても音が出ない場合があります。実際の遅延の測定値ではありません。自動バッファは約8 msから始め、OFFにすると送信前0 msになります。音切れが増える場合はこのモードをOFFにしてください。「遅延とバッファ」を適用するとカスタム設定に切り替わります。変更時は音量0%で再接続します。</string>
+    <string name="low_latency_description">取り込み2 ms・受信目標100 msの安定寄りの低遅延設定です。さらに攻めたい場合は超低遅延モードを使ってください。実際の遅延の測定値ではありません。自動バッファは約8 msから始め、OFFにすると送信前0 msになります。音切れが増える場合はこのモードをOFFにしてください。「遅延とバッファ」を適用するとカスタム設定に切り替わります。変更時は音量0%で再接続します。</string>
     <string name="adaptive_buffer">自動バッファ・低遅延のみ</string>
     <string name="profile_values_adaptive">送信前 自動8〜48 ms・取り込み %1$.1f ms・再生目標 %2$d ms\nモード変更時は音量0%%で再接続します。</string>
     <string name="adaptive_buffer_description">約8 msから始め、入力不足が出た時だけ最大48 msまで増やします。無音が続いた時に余剰のゼロ値だけを整理して減らし、音のあるサンプルは保持します。接続ごとに小さい値から再調整します。OFFは送信前0 msです。変更時は音量0%で再接続します。</string>
@@ -83,7 +83,7 @@
     <string name="system_connecting">システムの音声出力との接続を準備しています…</string>
     <string name="preparing_sharing">音声共有を準備中…</string>
     <string name="system_unavailable_title">システムの音声出力に接続できません</string>
-    <string name="system_unavailable_description">System UIとの接続が準備できませんでした。VectorでSystem UIを対象に有効化し、GalaxyReloadで再読み込みしてから再試行してください。標準の共有を選んだ場合のみ、Androidの画面・音声共有の許可を開きます。</string>
+    <string name="system_unavailable_description">System UIとの接続が準備できませんでした。VectorでSystem UIを対象に有効化し、GalaxyReloadまたはSystem UIの再起動で再読み込みしてから再試行してください。標準の共有を選んだ場合のみ、Androidの画面・音声共有の許可を開きます。</string>
     <string name="system_retry">システム接続を再試行</string>
     <string name="standard_sharing">標準の共有を使う</string>
     <string name="system_missing">VectorでSystem UIを対象に有効化し、SystemUIを再読み込みしてください。</string>
@@ -162,12 +162,12 @@
     <string name="short_audio_packets">短い音声パケット（実験）</string>
     <string name="short_audio_packets_description">低遅延モードの専用経路で、音声をまとめる単位を約8 msから約2 msにします。音声はロスレスのままです。パケット数が増え、HomePodでの動作は未確認です。再生できない場合はオフに戻してください。標準経路と高音質モードは約8 msを使用します。変更時は音量0%で再接続します。</string>
     <string name="short_mixer_period">スマホのミキサー周期を短縮（実験）</string>
-    <string name="short_mixer_period_description">対応するroot化Galaxyで、スマホのミキサー周期を約1.09msへ短縮します。低遅延・専用取り込みが必要です。適用できない経路は代替取り込みに切り替わります。HomePod側の待ち時間は別設定です。</string>
+    <string name="short_mixer_period_description">対応するroot化端末（AIDL Audio HAL搭載機）で、スマホのミキサー周期を約1.09msへ短縮します。低遅延・専用取り込みが必要です。非対応端末や適用できない経路は自動で代替取り込みに切り替わります。HomePod側の待ち時間は別設定です。</string>
     <string name="capture_backend_short">専用取り込み動作中・スマホのミキサー周期1.09ms</string>
     <string name="profile_choose">再生プロファイルを選択</string>
     <string name="profile_balanced">標準</string>
     <string name="profile_manual">完全マニュアル</string>
-    <string name="profiles_description">プロファイルを1つ選びます。低遅延は専用経路＋88フレーム・50 ms、超低遅延は88フレーム(2 ms)・ネイティブPCM・Ambient LLVAD・最小待機0 ms・Wi-Fi優先に加え、目標遅延を数値枠とスライダーで自由に調整できます。高音質は安定性重視、個別指定は完全マニュアルにまとめています。</string>
+    <string name="profiles_description">プロファイルを1つ選びます。低遅延は専用経路＋88フレーム・余裕ある100 ms、超低遅延は88フレーム(2 ms)・ネイティブPCM・Ambient LLVAD・最小待機0 ms・Wi-Fi優先に加え、目標遅延を数値枠とスライダーで自由に調整できます。高音質は安定性重視、個別指定は完全マニュアルにまとめています。</string>
     <string name="ultra_latency_title">超低遅延の再生遅延（ms）</string>
     <string name="ultra_latency_hint">目標遅延（10〜2000）</string>
     <string name="ultra_latency_help">スライダー（40〜200 ms）または数値枠（10〜2000 ms）で調整できます。環境の下限（目安55 ms前後）未満では無音になり、小さいほど途切れやすくなります。</string>

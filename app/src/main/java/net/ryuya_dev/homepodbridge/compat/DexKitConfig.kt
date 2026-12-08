@@ -6,6 +6,28 @@ internal object DexKitConfig {
     val MODULE_VERSION
         get() = net.ryuya_dev.homepodbridge.BuildConfig.VERSION_CODE
 
+    val ONEUI_VOLUME_MARKERS =
+        listOf(
+            "com.samsung.systemui.splugins.volume.VolumePanelState",
+            "com.android.systemui.volume.reducer.VolumePanelReducer",
+        )
+
+    /**
+     * 端末メーカー名ではなく、対象 ClassLoader に One UI 音量ライブラリが実際に含まれるかで判定する。
+     */
+    fun hasOneUiVolumeLibrary(loader: ClassLoader?): Boolean {
+        if (loader == null) return false
+        for (marker in ONEUI_VOLUME_MARKERS) {
+            try {
+                Class.forName(marker, false, loader)
+                return true
+            } catch (_: ClassNotFoundException) {
+                /* 次のマーカーを確認する */
+            }
+        }
+        return false
+    }
+
     const val PROFILE_HASH = "cae4ad6001675f5ebc246b5e9433d2448cbc713b9b89b123eb3338b2c8028639"
     val FEATURE_PREFIXES = setOf<String>()
     val TARGETS = setOf("com.android.systemui")

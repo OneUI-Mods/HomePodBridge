@@ -26,6 +26,14 @@ object DexKitEngine {
                 }
         return DexKitBridge.create(apk.path).use { bridge ->
             bridge.setThreadNum(2)
+            // 端末メーカーではなく APK 内の実クラス構成で One UI 音量ライブラリの有無を判定する。
+            // 非搭載の System UI（AOSP / Pixel / 他社 ROM 等）では One UI プロファイルを適用しない。
+            if (
+                !exactApk &&
+                    DexKitConfig.ONEUI_VOLUME_MARKERS.none { bridge.getClassData(it) != null }
+            ) {
+                return@use emptyMap()
+            }
             val output = linkedMapOf<String, String?>()
             val seeds = profile.getJSONArray("classes")
             val namedClasses = if (exactApk) emptyMap() else {

@@ -1,111 +1,132 @@
 # HomePod Bridge
 
-Installation requires Android 15 (API 35) or later.
-
 [日本語](README.md) · English
 
-An Android app and Vector module, under development, for sending audio from Galaxy's system **Media output** picker to a HomePod.
+An Android app and Vector (Xposed) module that streams Android audio to a HomePod / HomePod mini over **AirPlay 2**. Requires **Android 15 (API 35) or later**.
 
-Apple Music is not modified or hooked. The bridge registers HomePod as an Android media route and sends media audio from the app selected in SystemUI over AirPlay 2. Ordinary sharing does not use the microphone. Only explicitly requested development latency measurements use it briefly; microphone recordings are never forwarded to HomePod.
+Works on Galaxy (One UI) as well as AOSP-based Android devices from other manufacturers (such as arrows). Playback apps like Apple Music are never modified or hooked: HomePod Bridge registers HomePods as Android media routes and captures audio through System UI. Normal streaming does not use the microphone (only an explicit development acoustic latency test accesses it briefly, and microphone audio is never sent to HomePod).
 
-## First unlock after boot
+---
 
-Hook initialization that needs settings or cached discovery results waits for the first user unlock after boot. A later ordinary screen lock does not repeat initialization. Existing screen-off power-saving and security behavior is preserved. Unlock delivery is event-driven, with no polling or new resident service.
+## Key Features
+
+- **System Media Output & Cast Integration**
+  - Publishes HomePods as Android media routes so you can connect and switch back to the phone from the system Media Output picker or Apple Music's cast list.
+- **Two Capture Scopes**
+  - **Selected app**: Forwards media audio from the chosen app only.
+  - **Whole device**: Forwards playback across apps (music, video, games, browsers, notifications) while excluding microphone and call audio.
+- **Low-Latency to Ultra-Low-Latency Streaming**
+  - Supports native low-latency PCM (`ct=1`) and ALAC (`ct=2`).
+  - Supports HomePod low-latency Ambient sessions (Ambient LLVAD) for substantially lower latency.
+  - **Ultra-Low Latency mode** provides a single target-latency input (`10–2000 ms`) and slider (`40–200 ms`, 1 ms step, default `80 ms`) for quick tuning to your Wi-Fi environment.
+- **Wi-Fi Latency Optimization & Automatic Sleep Power Saving**
+  - Automatically enables WMM voice-priority QoS (DSCP EF / AC_VO) and Wi-Fi low-latency mode in Low-Latency and Ultra-Low-Latency profiles.
+  - On rooted devices, forces system Wi-Fi low-latency mode during active streaming to prevent off-channel scans and Wi-Fi power-save drops even with the screen off or in the background.
+  - **Automatically pauses forced Wi-Fi low-latency after 15 seconds of continuous silence while the screen is off**, and **instantly resumes without reconnecting or resetting volume** as soon as the screen turns on or any audio plays (music, games, video, browser, notifications).
+- **Hardware Volume Keys & System Volume Panel**
+  - In whole-device mode, phone volume controls steer HomePod volume through System UI APIs without an accessibility service.
+- **Now Playing Metadata**
+  - Sends track title, artist, album, artwork, and playback position to HomePod (also visible when inspecting HomePod from an iPhone).
+- **Automatic Device Adaptation**
+  - Uses the dedicated low-latency HAL capture path and short mixer period (~1.09 ms) on compatible rooted AIDL Audio HAL devices.
+  - Automatically falls back to the System UI capture path with real-time 48 kHz → 44.1 kHz resampling on HIDL Audio HAL devices or 48 kHz-only `r_submix` configurations.
+
+---
 
 ## Requirements
 
-- Android 15 or later, arm64 or x86_64. Android 15 and 16 support experimental standard, consent-based audio sharing in the app. System media output integration and the dedicated audio path require Android 17.
-- Root and Vector; the module scope is System UI only.
-- A HomePod / HomePod mini on the same local network.
-- HomePod configured to allow AirPlay connections from that network.
+- **OS / ABI**: Android 15–17 (API 35–37), `arm64-v8a` or `x86_64`
+- **System Integration (recommended)**: Vector (or compatible Xposed framework) scoped to **System UI (`com.android.systemui`)** only
+- **Root Access (optional, recommended)**:
+  - System-wide Wi-Fi forced low-latency mode and automatic sleep power saving
+  - Direct local-network routing when a VPN is active
+  - Dedicated HAL capture path and short mixer period on compatible AIDL Audio HAL devices
+- **Standard Sharing (without module)**: Works via Android's consent-based audio-sharing prompt inside the app (without Now Playing metadata or hardware volume-key integration)
+- **Receiver**: A HomePod / HomePod mini on the same local network configured to allow AirPlay connections on that network
+- **Not supported**: HomePod stereo pairs, password-protected receivers, IPv6-only networks
 
-## Status
-
-Galaxy S26 Ultra / Android 17 / One UI 9 validation covered connecting and maintaining a connection from the stock media output picker and Apple Music's cast list, and switching back to the phone. Actual HomePod mini playback was also confirmed. Connections start muted, with an adjustable 0–100% volume range. HomePod stereo pairs, receivers requiring passwords, and IPv6-only networks are not supported.
-
-In Apple Music's cast list, the receiver appears as an AndroidX-compatible output. Audio is sent to HomePod over AirPlay 2 without modifying or hooking Apple Music. Support for other apps' cast lists depends on their implementations.
+---
 
 ## Setup
 
-On Android 15 and 16, install the signed APK and tap **Start audio sharing** in HomePod Bridge. Approve the Android prompt and select a HomePod in the app. Connections start muted.
-
-### Android 17 system integration
+### System Integration Mode (Recommended, Android 15–17)
 
 1. Install the signed release APK.
-2. Enable HomePod Bridge in Vector and select System UI.
-3. Reload SystemUI with GalaxyReload.
-4. Open HomePod Bridge and allow local-network access.
-5. Play music and select HomePod from Apple Music's cast list or system **Media output**.
-6. The connection starts muted. Adjust volume in the app or with the system slider. HomePod Bridge needs root permission when a VPN prevents direct Wi-Fi access.
+2. Enable **HomePod Bridge** in Vector and select **System UI (`com.android.systemui`)** as its scope.
+3. Reload System UI (using GalaxyReload on Galaxy, or by restarting System UI / rebooting on other devices).
+4. If you want root features (Wi-Fi forced low-latency, VPN bypass, dedicated HAL capture), grant root permission to HomePod Bridge in KernelSU / Magisk.
+5. Open HomePod Bridge (on Android 17, grant local-network access when prompted).
+6. Tap **Start audio sharing** and tap **Connect** next to a HomePod (or pick it directly from the system Media Output picker or Apple Music's cast list).
+7. Connections always start **muted (0%)**. Adjust volume in the app or with the system volume controls.
 
-Inside the app, choose **Start audio sharing**, then **Connect** next to a HomePod under destination speakers. Search and destination selection are separate; connected receivers have a check mark. Volume controls are disabled while disconnected.
+### Standard Sharing Mode (Without Module)
 
-Preparing a root connection does not automatically fall back to the stock mirroring-permission dialog. If the module is unavailable, explicitly choose **Use standard sharing** from the guidance. This targets Apple Music in selected-app mode, or Android-permitted media/game audio in whole-device mode. The system then asks for confirmation, and audio may also play from the phone.
+When the System UI module is unavailable, explicitly choose **Use standard sharing** from the guidance dialog, approve Android's sharing confirmation, and select a HomePod inside the app. Depending on Android's routing rules, audio may also play from the phone speaker.
 
-## Audio modes and latency
+---
 
-Experimental version 0.1.6 organized settings into Material **Connection**, **Audio**, **Adjustments**, and **Diagnostics** tabs. Select a profile under Audio and inspect/edit saved manual values under Adjustments.
+## Audio Profiles & Latency
 
-- **Standard:** 150 ms pre-send buffer, 10 ms standard capture, and a 1500 ms receiver target.
-- **Low latency:** 0 ms pre-send buffer, approximately 0.50 ms dedicated capture, approximately 1.09 ms phone-mixer period, and a 50 ms receiver target. The dedicated path requires a compatible rooted device. It returns to standard capture only after confirming safe shutdown; if shutdown cannot be confirmed, sharing stops.
-- **High quality / lossless:** preserves 44.1 kHz, 16-bit stereo, favoring stability with 150 / 10 / 1500 ms settings. Low-latency mode uses the same audio precision; neither mode creates high-resolution audio.
-- **Fully manual:** disables preset overrides and automatic buffer adjustment. Edit **Adjustments → Manual settings** and choose **Apply** to reconnect once. Cancel changes nothing. Manual values are stored separately and remain available after choosing another profile.
+The app is organized into four Material tabs: **Connection**, **Audio**, **Adjustments**, and **Diagnostics**.
 
-Manual controls include:
+| Profile | Description |
+| --- | --- |
+| **Standard** | `150 ms` pre-send buffer, `10 ms` standard capture, `1500 ms` receiver target for maximum stability. |
+| **Low latency** | `0 ms` pre-send buffer, comfortable `100 ms` receiver target, `88-frame` packets, automatic WMM priority & Wi-Fi low-latency. Uses dedicated HAL capture and ~`1.09 ms` mixer period on compatible rooted devices. |
+| **Ultra-low latency** | `0 ms` pre-send buffer, `88-frame (2.00 ms)` packets, native low-latency PCM, Ambient LLVAD session, automatic Wi-Fi low-latency. Adjust target delay directly under **Audio** via the numeric input (`10–2000 ms`) or slider (`40–200 ms`, default `80 ms`). |
+| **High quality / lossless** | Preserves `44.1 kHz / 16-bit` stereo with generous `150 / 10 / 1500 ms` stability margins. |
+| **Fully manual** | Disables preset overrides; configure each parameter under **Adjustments → Manual settings** and tap **Apply** to reconnect once. Saved manual values persist across profile switches. |
+
+### Manual Parameters
 
 | Setting | Supported range |
 | --- | --- |
-| Pre-send buffer | 0–300 ms |
-| Standard capture block | 2–40 ms |
-| Dedicated-path mixer period | 1.09–21.04 ms, rounded to the nearest of 21 supported values; the intended value is shown |
-| Dedicated capture wait target | 1.45–18.14 ms (64–800 frames) |
-| Standard-path phone buffer target | 0 (disabled), 928, or 1856 frames |
-| Frames per packet | 44, 88, or 352; standard/fallback paths use 352 |
-| Minimum/maximum receive wait and playback-time offset | Each 10–2000 ms; maximum must not be below minimum |
+| Pre-send buffer | `0–300 ms` |
+| Standard capture block | `2–40 ms` |
+| Dedicated-path mixer period | `1.09–21.04 ms` (rounded to nearest of 21 supported steps) |
+| Dedicated capture wait target | `1.45–18.14 ms` (`64–800` frames) |
+| Standard-path phone buffer target | `0` (disabled), `928`, or `1856` frames |
+| Frames per packet | `44`, `88`, or `352` (standard/fallback paths use `88` for low latency or `352`) |
+| Audio format | Uncompressed (native low-latency PCM `ct=1` or ALAC `ct=2`) / lossless ALAC compression |
+| AirPlay session type | Standard media / low-latency Ambient (Ambient LLVAD; auto-falls back if unsupported) |
+| Receive wait min/max & playback offset | `0–2000 ms` each (max ≥ min) |
 
-The same screen selects capture paths and uncompressed or lossless ALAC transport. Compression defaults OFF in every preset; existing saved choices are preserved. Compression preserves audio values, with size reduction depending on the content. The dedicated path shows its fixed approximately 0.50 ms (22-frame) read block.
+> [!NOTE]
+> The usable lower latency limit depends on your Wi-Fi network and receiver (values below ~`55 ms` commonly produce silence, and smaller values are more sensitive to jitter). Configured timing targets are not total end-to-end speaker latency measurements.
 
-Diagnostics show queued capture audio separately from the wait target. The average queued amount is not guaranteed to match the configured target. Long mixer periods combined with small wait amounts can increase dropouts. Short packets depend on the receiver and network. Receiver targets below 50 ms, or particular combinations of receiver wait and playback timing, may connect but produce silence. These settings are not total speaker-output latency measurements.
+---
 
-Connection preparation runs in parallel to shorten startup while retaining initial mute. Diagnostics show preparation stages, send errors, retransmissions, and network measurements. While disconnected, only a guidance card is shown. Network-priority settings under Adjustments are per-connection requests whose effect depends on the device/router; the normal setting is the default.
+## Diagnostics
 
-**Selected app** forwards that app's media audio; **Whole device** forwards playback from multiple apps and notification sounds. Microphone and call audio are excluded. Android may prevent some audio from being forwarded. Changes reconnect at 0% volume; the app's volume range is 0–100%.
+The **Diagnostics** tab displays connection preparation stages, UDP send errors, retransmissions, late handoffs, estimated pipeline transit time, and Wi-Fi low-latency state (including active vs. idle sleep power-saving). Unmeasured segments such as one-way Wi-Fi propagation and HomePod internal processing are clearly marked as unmeasured rather than summed from buffer targets.
 
-In whole-device mode, phone-speaker media-volume operations control HomePod while connected. The receiver name appears in both the ordinary volume panel and the details opened through its three-dot menu. Use the receiver's slider in the detailed panel to adjust HomePod. This uses SystemUI's volume-control APIs and restores the original state when sharing stops, without an accessibility service. Some ROMs or combinations with other volume tools may require the app's own slider.
+---
 
-## Development
+## Startup & Update Compatibility
 
-Use JDK 27, Android SDK / Build Tools 37, NDK 30.0.16248370, and CMake 4.1.2.
+- **First unlock after boot**: Hook initialization waits event-driven for the first user unlock after boot and never repeats on ordinary screen locks, preserving sleep power-saving and security.
+- **After OS / System UI updates**: When the installed System UI contains the One UI volume library, open HomePod Bridge once after an update to refresh its cached compatibility verification; any feature whose target cannot be uniquely verified disables itself safely. Other System UI builds automatically use standard AOSP interfaces based on class/interface detection (no manufacturer lock).
+
+---
+
+## Development & Build
+
+Uses JDK 27, Android SDK / Build Tools 37, NDK `30.0.16248370`, and CMake `4.1.2`.
 
 ```sh
 ./gradlew :app:testDebugUnitTest :app:lintRelease :app:assembleRelease
-python tools/check_apk.py app/build/outputs/apk/release/app-release-unsigned.apk
+python3 tools/check_apk.py app/build/outputs/apk/release/app-release-unsigned.apk
 ```
 
-See the [development record (Japanese)](docs/development.md) and [release guide](docs/releasing.md).
+See:
+- [Build environment](docs/build-environment.md)
+- [Development record (Japanese)](docs/development.md)
+- [Release guide](docs/releasing.md)
+
+---
 
 ## License
 
-This project is Apache-2.0. AirPlay 2 transmission uses [airplay2-sender-cpp](https://github.com/akustikrausch/airplay2-sender-cpp), with its upstream commit pinned in `third_party/airplay2-sender-cpp/UPSTREAM.txt` and copyright/license notices preserved. Mbed TLS and Apple's ALAC codec are pinned to upstream commits as well. Notices are also available under **Open-source licenses** in the app.
+Licensed under **Apache-2.0**. AirPlay 2 transport uses [airplay2-sender-cpp](https://github.com/akustikrausch/airplay2-sender-cpp) pinned in `third_party/airplay2-sender-cpp/UPSTREAM.txt`, along with pinned Mbed TLS and Apple ALAC codec sources. Full notices are available under **Open-source licenses** in the app.
 
-No AirMusic source or APK was reused. This is not an official app from Apple, Samsung, AirMusic, or Vector.
-
-Diagnostics show estimated time since capture, system-to-app transfer time, queued audio, compression time, and send-time headroom. One-way Wi-Fi time, HomePod internals, and total latency are explicitly unmeasured. Buffer capacities and targets are not summed and presented as measured latency.
-
-A startup failure caused by handling omitted settings on the normal-period dedicated audio path has been corrected.
-
-## String compatibility
-
-Splitting empty device-state information now follows the previous behavior again.
-
-## Compatibility after updates
-
-After a target-app update, open this module once to finish preparation, then reopen the target. Discovery results remain in this module's own internal app data and are reused while unchanged. No other OneUI Mods app is required. Features stop applying when a unique compatible target cannot be confirmed. Compatibility with every OS or app update is not guaranteed.
-
-## Track information on HomePod
-
-The bridge reads title, artist, album, artwork, playback position, and duration from the source media session and sends them alongside audio to HomePod. This also supplies playback information when viewing HomePod from an iPhone. Selected-app mode reads only the selected app; whole-device mode uses the playing app. Fields the source app does not publish cannot be displayed.
-
-After updating to 0.2.2, reload SystemUI with GalaxyReload. No additional notification-access or accessibility permission is required. Track information is not collected when using only Android's standard screen-sharing path.
-
-[Build environment / ビルド環境](docs/build-environment.md)
+No AirMusic source or APK was reused. Not affiliated with Apple, Samsung, FCNT, AirMusic, or Vector.

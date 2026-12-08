@@ -83,8 +83,11 @@ object CaptureProbe {
             Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
             val settings = StreamSettings.load(context!!)
             check(settings!!.wholeDevice) { "Whole-device mode required" }
-            check(!(!settings!!.lowLatency || settings!!.effectiveLatencyMs() != 50)) {
-                "The 50 ms low-latency preset is required for comparison"
+            check(
+                !(!settings!!.lowLatency ||
+                    settings!!.effectiveLatencyMs() != StreamSettings.DEFAULT_LOW_LATENCY_MS)
+            ) {
+                "The ${StreamSettings.DEFAULT_LOW_LATENCY_MS} ms low-latency preset is required for comparison"
             }
             check(!(operation == 3 && !settings!!.effectiveDeviceBuffer())) {
                 "Device buffer reduction must be enabled for the lease test"

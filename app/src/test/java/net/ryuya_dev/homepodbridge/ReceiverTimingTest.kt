@@ -7,10 +7,10 @@ class ReceiverTimingTest {
     @Test
     fun existingProfilesKeepTheirLinkedTargets() {
         val low = StreamSettings(true, 0, 2, 40, true)
-        assertEquals(50, low.requestedPresentationMs())
+        assertEquals(100, low.requestedPresentationMs())
         // 連動モードでは AirPlayReceiver の latencyMin 二重加算を避けるため 0 ms を要求する
         assertEquals(0, low.requestedReceiverMinimumMs())
-        assertEquals(50, low.requestedReceiverMaximumMs())
+        assertEquals(100, low.requestedReceiverMaximumMs())
         val quality = low.withProfile(2)
         assertEquals(1500, quality.requestedPresentationMs())
         assertEquals(0, quality.requestedReceiverMinimumMs())
@@ -48,8 +48,8 @@ class ReceiverTimingTest {
             StreamSettings(false, 0, 2, 40, true)
                 .withReceiverTiming(ReceiverTiming(true, 50, 2000, 10))
         val linked = split.withReceiverTiming(ReceiverTiming(false, 50, 2000, 10))
-        assertEquals(50, linked.requestedPresentationMs())
-        assertEquals(50, linked.requestedReceiverMaximumMs())
+        assertEquals(100, linked.requestedPresentationMs())
+        assertEquals(100, linked.requestedReceiverMaximumMs())
         assertEquals(40, linked.withProfile(0).requestedPresentationMs())
     }
 

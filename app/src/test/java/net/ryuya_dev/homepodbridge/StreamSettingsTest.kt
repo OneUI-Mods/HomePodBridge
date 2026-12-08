@@ -43,7 +43,7 @@ class StreamSettingsTest {
         assertEquals(928, faster.withDeviceBuffer(false).deviceBufferFrames())
         assertEquals(1856, faster.withDeviceBufferFrames(464).deviceBufferFrames())
         assertEquals(1856, faster.withDeviceBufferFrames(0).deviceBufferFrames())
-        assertEquals(50, faster.effectiveLatencyMs())
+        assertEquals(100, faster.effectiveLatencyMs())
     }
 
     @Test
@@ -97,7 +97,7 @@ class StreamSettingsTest {
         assertEquals(0, low.withAdaptiveBuffer(false).effectiveBufferMs())
         assertFalse(low.withAdaptiveBuffer(false).effectiveAdaptiveBuffer())
         assertEquals(2, low.effectiveBlockMs())
-        assertEquals(50, low.effectiveLatencyMs())
+        assertEquals(100, low.effectiveLatencyMs())
         assertEquals(176, low.samplesPerRead())
         assertEquals(150, low.bufferMs())
         assertEquals(10, low.blockMs())
@@ -107,13 +107,13 @@ class StreamSettingsTest {
     @Test
     fun existingLowLatencyPresetUsesAudibleTargetWhileCustomExperimentsStayExplicit() {
         val existing = StreamSettings(true, 0, 2, 40, true, false, true, false)
-        assertEquals(50, existing.effectiveLatencyMs())
+        assertEquals(100, existing.effectiveLatencyMs())
         assertEquals(0, existing.effectiveBufferMs())
         assertEquals(2, existing.effectiveBlockMs())
         assertTrue(existing.compressedAudio())
         val custom = existing.withProfile(0)
         assertEquals(40, custom.effectiveLatencyMs())
-        assertEquals(50, custom.withProfile(1).effectiveLatencyMs())
+        assertEquals(100, custom.withProfile(1).effectiveLatencyMs())
     }
 
     @Test
@@ -157,7 +157,7 @@ class StreamSettingsTest {
         assertTrue(ultra.effectiveShortAudioPackets())
         assertEquals(88, ultra.requestedPacketFrames())
         assertEquals(88, ultra.packetFramesForBackend(true))
-        assertEquals(352, ultra.packetFramesForBackend(false))
+        assertEquals(88, ultra.packetFramesForBackend(false))
         assertEquals(0, ultra.effectiveBufferMs())
         assertFalse(ultra.effectiveAdaptiveBuffer())
         assertEquals(2, ultra.effectiveBlockMs())

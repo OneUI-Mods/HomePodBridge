@@ -34,7 +34,10 @@ object HalCaptureHost {
                     args[2].length > 255
             )
                 throw SecurityException()
-            HalPortProbe.rootPreflight()
+            val shortPeriod = args[1].endsWith("-short")
+            // 短縮ミキサー周期（メモリオフセット依存）のみベンダーバイナリ SHA-256 ピン留めを要求し、
+            // 純粋な AIDL V3/V4 FMQ 直接読み出し（Pixel 9 V4 等を含む）は正規 Binder 経路として許可する。
+            HalPortProbe.rootPreflight(requireBinaryPins = shortPeriod)
             state = ReadOnlyHalState()
             baseline = state.snapshot().toString()
             if (Looper.myLooper() == null) Looper.prepare()
@@ -47,7 +50,6 @@ object HalCaptureHost {
             val selectedUid = context!!.getPackageManager().getApplicationInfo(args[2], 0).uid
             if (selectedUid == bridgeUid) throw SecurityException("Cannot capture Bridge itself")
             val scope = CaptureScope.parse(args[1], selectedUid, bridgeUid)
-            val shortPeriod = args[1].endsWith("-short")
             if (args.size == 5 && !shortPeriod) throw SecurityException()
             val timing: PhoneTiming? =
                 if (args.size == 5) PhoneTiming(args[3].toInt(), args[4].toInt())

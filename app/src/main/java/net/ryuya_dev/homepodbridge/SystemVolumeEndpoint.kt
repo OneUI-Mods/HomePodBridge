@@ -405,9 +405,15 @@ class SystemVolumeEndpoint(context: Context, callback: IBinder) : AutoCloseable 
                     "com.android.settingslib.volume.MediaSessions\$SessionId\$Media",
                     controller.javaClass.getClassLoader(),
                 )
-            val id: Any? =
-                if (idClass == null) token else VolumeUiSymbols.newInstance(idClass, token)
-            VolumeUiSymbols.callMethod(callbacks, "onRemoteVolumeChanged", id, flags)
+            try {
+                val id: Any? =
+                    if (idClass == null) token else VolumeUiSymbols.newInstance(idClass, token)
+                VolumeUiSymbols.callMethod(callbacks, "onRemoteVolumeChanged", id, flags)
+            } catch (_: Throwable) {
+                // R8 により SessionId$Media コンストラクタや onRemoteVolumeChanged が最適化された ROM（Pixel / AOSP / Motorola 等）向けフォールバック
+                val remoteCallback = VolumeUiSymbols.getObjectField(sessions, "mRemoteSessionCallback")
+                VolumeUiSymbols.callMethod(remoteCallback, "onVolumeChanged", token, flags)
+            }
             val fromKey =
                 VolumeUiSymbols.getStaticIntField(AudioManager::class.java, "FLAG_FROM_KEY")
             if (

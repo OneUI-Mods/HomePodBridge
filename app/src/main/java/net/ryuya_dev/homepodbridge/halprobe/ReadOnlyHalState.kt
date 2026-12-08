@@ -12,9 +12,10 @@ import kotlin.jvm.JvmStatic
 import org.json.JSONArray
 import org.json.JSONObject
 
-/* Fixed, read-only V3 r_submix inventory; contains no mutating transactions. */
+/* Fixed, read-only V3/V4 r_submix inventory; contains no mutating transactions. */
 class ReadOnlyHalState {
     @kotlin.jvm.JvmField val module: IBinder
+    @kotlin.jvm.JvmField val aidlVersion: Int
 
     init {
         val candidate =
@@ -24,19 +25,24 @@ class ReadOnlyHalState {
         if (candidate == null || ReadOnlyHalState.DESCRIPTOR != candidate.getInterfaceDescriptor())
             throw SecurityException()
         module = candidate
+        val version: Int
         var p = read(16777215)
         try {
-            if (p!!.readInt() != 3) throw SecurityException("Unsupported version")
+            version = p!!.readInt()
         } finally {
             p!!.recycle()
         }
+        val hash: String?
         p = read(16777214)
         try {
-            if ("eb5f1f5af402830af56b50eb66bdd60fd8cc774e" != p!!.readString())
-                throw SecurityException("Unsupported hash")
+            hash = p!!.readString()
         } finally {
             p!!.recycle()
         }
+        if (!isSupportedVersionHash(version, hash)) {
+            throw SecurityException("Unsupported AIDL version/hash: v$version")
+        }
+        aidlVersion = version
     }
 
     @Throws(Exception::class)
@@ -160,7 +166,7 @@ class ReadOnlyHalState {
             reply!!.recycle()
         }
         return JSONObject()
-            .put("version", 3)
+            .put("version", aidlVersion)
             .put("ports", ports)
             .put("configs", configs)
             .put("patches", patches)
@@ -168,6 +174,18 @@ class ReadOnlyHalState {
 
     companion object {
         const val DESCRIPTOR: String = "android.hardware.audio.core.IModule"
+        /** 互換性を検証済みの AIDL IModule バージョンと公式インターフェースハッシュの対応表。 */
+        private val SUPPORTED_HASHES: Map<Int, String> =
+            mapOf(
+                3 to "eb5f1f5af402830af56b50eb66bdd60fd8cc774e",
+                4 to "bd0612235335e8a7bd07714095b17d06e54fbd0e",
+            )
+
+        @JvmStatic
+        fun isSupportedVersionHash(version: Int, hash: String?): Boolean {
+            val expected = SUPPORTED_HASHES[version] ?: return false
+            return expected == hash
+        }
 
         @kotlin.jvm.JvmStatic
         @Throws(Exception::class)

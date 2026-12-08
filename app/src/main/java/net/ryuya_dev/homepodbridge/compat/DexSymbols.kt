@@ -71,6 +71,15 @@ object DexSymbols {
 
     /** Unknown host versions wait for proof without blocking the application's main thread. */
     fun whenPrepared(context: Context, requireProof: Boolean = false, action: () -> Unit) {
+        if (
+            context.packageName in DexKitConfig.HOSTS &&
+                !DexKitConfig.hasOneUiVolumeLibrary(context.classLoader)
+        ) {
+            // One UI 音量ライブラリを含まない System UI ではプロファイル照合を行わず標準 AOSP リフレクションを即時有効化する
+            prepared = true
+            action()
+            return
+        }
         configure(context)
         if (context.packageName !in DexKitConfig.HOSTS) {
             action()

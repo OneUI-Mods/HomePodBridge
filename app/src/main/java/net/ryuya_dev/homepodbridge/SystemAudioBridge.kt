@@ -349,12 +349,173 @@ class SystemAudioBridge(context: Context, modulePath: String?) : Binder() {
         @JvmField val writePipe: ParcelFileDescriptor
         @JvmField val closed: AtomicBoolean = AtomicBoolean()
         @JvmField val blockSamples: Int
+        @JvmField val captureSampleRate: Int
+        @JvmField val captureBlockBytes: Int
         @JvmField val wholeDevice: Boolean
         @JvmField val timed: Boolean
         @JvmField val policyCallbacks: HandlerThread
         @JvmField @Volatile var timing: LongArray? = null
         private var captureRequest: Int = 0
         private var volumeEndpoint: SystemVolumeEndpoint? = null
+
+        private fun openCaptureAtRate(
+            manager: AudioManager?,
+            loader: ClassLoader?,
+            audioMixingRule: Any?,
+            sampleRate: Int,
+            blockMs: Int,
+            fast: Boolean,
+        ): OpenedCapture {
+            val blockFrames = max(1, sampleRate * blockMs / 1000)
+            val blockBytes = blockFrames * 4
+            val mix =
+                Reflect.newInstance(
+                    Reflect.findClass("android.media.audiopolicy.AudioMix\$Builder", loader),
+                    audioMixingRule,
+                )
+            val format =
+                android.media.AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(sampleRate)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                    .build()
+            Reflect.callMethod(mix, "setFormat", format)
+            Reflect.callMethod(
+                mix,
+                "setRouteFlags",
+                2,
+            ) // LOOP_BACK, without RENDER: redirect this media stream
+            val audioMix = Reflect.callMethod(mix, "build")
+            val builder =
+                Reflect.newInstance(
+                    Reflect.findClass(
+                        "android.media.audiopolicy.AudioPolicy\$Builder",
+                        loader,
+                    ),
+                    context,
+                )
+            var registeredPolicy: Any? = null
+            var created: AudioRecord? = null
+            var requestState = 0
+            try {
+                Reflect.callMethod(builder, "setLooper", policyCallbacks.getLooper())
+                Reflect.callMethod(builder, "addMix", audioMix)
+                registeredPolicy = requireNotNull(Reflect.callMethod(builder, "build"))
+                val result: Int =
+                    Reflect.callMethod(manager, "registerAudioPolicy", registeredPolicy)
+                        as Int
+                check(result == 0) { "Policy registration failed ($sampleRate Hz)" }
+                var registeredAddress: String? = null
+                try {
+                    registeredAddress = Reflect.callMethod(audioMix, "getRegistration") as String?
+                } catch (ignored: Throwable) {
+                    // Optional inspection must not prevent compatible capture on other framework
+                    // versions.
+                }
+                val minRecordBytes =
+                    AudioRecord.getMinBufferSize(
+                        sampleRate,
+                        AudioFormat.CHANNEL_IN_STEREO,
+                        AudioFormat.ENCODING_PCM_16BIT,
+                    )
+                val recordBufferBytes =
+                    if (minRecordBytes > 0) max(blockBytes, minRecordBytes) else blockBytes
+                if (fast) {
+                    // Request a smaller FAST sink only for this registered mix; the audio server
+                    // has final say.
+                    try {
+                        val address: String? =
+                            Reflect.callStaticMethod(
+                                registeredPolicy.javaClass,
+                                "addressForTag",
+                                audioMix,
+                            ) as String?
+                        val attributes = android.media.AudioAttributes.Builder()
+                        Reflect.callMethod(attributes, "setInternalCapturePreset", 8)
+                        Reflect.callMethod(attributes, "addTag", address)
+                        Reflect.callMethod(attributes, "addTag", "fixedVolume")
+                        val inputFormat =
+                            android.media.AudioFormat.Builder(format)
+                                .setChannelMask(AudioFormat.CHANNEL_IN_STEREO)
+                                .build()
+                        val flagsClass =
+                            Reflect.findClass(
+                                "android.media.audio.common.AudioInputFlags",
+                                loader,
+                            )
+                        val fastFlag: Int =
+                            1 shl Reflect.getStaticIntField(flagsClass, "FAST")
+                        // 最小許容バッファ未満だと STATE_UNINITIALIZED になる端末が多いため recordBufferBytes を渡す
+                        created =
+                            Reflect.newInstance(
+                                AudioRecord::class.java,
+                                attributes.build(),
+                                inputFormat,
+                                recordBufferBytes,
+                                AudioManager.AUDIO_SESSION_ID_GENERATE,
+                                context,
+                                0,
+                                fastFlag,
+                            ) as AudioRecord?
+                        if (created!!.getState() != AudioRecord.STATE_INITIALIZED) {
+                            created!!.release()
+                            created = null
+                        }
+                        requestState = if (created != null) 1 else 2
+                    } catch (ignored: Throwable) {
+                        if (created != null) created.release()
+                        created = null
+                        requestState = 2
+                    }
+                }
+                if (created == null) {
+                    // The builder overload can honor a smaller allocation on newer compatible
+                    // frameworks.
+                    try {
+                        created =
+                            Reflect.callMethod(
+                                registeredPolicy,
+                                "createAudioRecordSink",
+                                audioMix,
+                                android.media.AudioRecord.Builder()
+                                    .setBufferSizeInBytes(recordBufferBytes),
+                            ) as AudioRecord?
+                    } catch (ignored: Throwable) {
+                        created =
+                            Reflect.callMethod(registeredPolicy, "createAudioRecordSink", audioMix)
+                                as AudioRecord?
+                    }
+                }
+                check(!(created == null || created.getState() != AudioRecord.STATE_INITIALIZED)) {
+                    "Audio sink unavailable ($sampleRate Hz)"
+                }
+                created.startRecording()
+                check(created.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) {
+                    "Recording failed ($sampleRate Hz)"
+                }
+                return OpenedCapture(
+                    policy = registeredPolicy,
+                    registration = registeredAddress,
+                    record = created,
+                    sampleRate = sampleRate,
+                    blockBytes = blockBytes,
+                    captureRequest = requestState,
+                )
+            } catch (e: Throwable) {
+                if (created != null) {
+                    try {
+                        created.stop()
+                    } catch (_: RuntimeException) {}
+                    created.release()
+                }
+                if (registeredPolicy != null) {
+                    try {
+                        Reflect.callMethod(manager, "unregisterAudioPolicy", registeredPolicy)
+                    } catch (ignored: Throwable) {}
+                }
+                throw e
+            }
+        }
 
         init {
             this.client = client
@@ -396,151 +557,65 @@ class SystemAudioBridge(context: Context, modulePath: String?) : Binder() {
                 )
                 Reflect.callMethod(rule, "addMixRule", 4, uid) // RULE_MATCH_UID
             }
-            val mix =
-                Reflect.newInstance(
-                    Reflect.findClass("android.media.audiopolicy.AudioMix\$Builder", loader),
-                    Reflect.callMethod(rule, "build"),
-                )
-            val format =
-                android.media.AudioFormat.Builder()
-                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .setSampleRate(44100)
-                    .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
-                    .build()
-            Reflect.callMethod(mix, "setFormat", format)
-            Reflect.callMethod(
-                mix,
-                "setRouteFlags",
-                2,
-            ) // LOOP_BACK, without RENDER: redirect this media stream
-            val audioMix = Reflect.callMethod(mix, "build")
-            val builder =
-                Reflect.newInstance(
-                    Reflect.findClass(
-                        "android.media.audiopolicy.AudioPolicy\$Builder",
-                        loader,
-                    ),
-                    context,
-                )
+            val builtRule = Reflect.callMethod(rule, "build")
             val manager = context.getSystemService<AudioManager?>(AudioManager::class.java)
             policyCallbacks = HandlerThread("HomePod-policy", Process.THREAD_PRIORITY_AUDIO)
             policyCallbacks.start()
-            var registeredPolicy: Any? = null
-            try {
-                Reflect.callMethod(builder, "setLooper", policyCallbacks.getLooper())
-                Reflect.callMethod(builder, "addMix", audioMix)
-                registeredPolicy = requireNotNull(Reflect.callMethod(builder, "build"))
-                val result: Int =
-                    Reflect.callMethod(manager, "registerAudioPolicy", registeredPolicy)
-                        as Int
-                check(result == 0) { "Policy registration failed" }
-            } catch (e: Throwable) {
-                if (registeredPolicy != null) {
-                    try {
-                        Reflect.callMethod(manager, "unregisterAudioPolicy", registeredPolicy)
-                    } catch (ignored: Throwable) {}
-                }
-                policyCallbacks.quitSafely()
-                throw IllegalStateException("Policy initialization failed", e)
-            }
-            policy = registeredPolicy
-            probeSource = if (silentProbe) SilentProbeSource() else null
-            var registeredAddress: String? = null
-            try {
-                registeredAddress = Reflect.callMethod(audioMix, "getRegistration") as String?
-            } catch (ignored: Throwable) {
-                // Optional inspection must not prevent compatible capture on other framework
-                // versions.
-            }
-            registration = registeredAddress
-            var created: AudioRecord? = null
-            try {
-                if (fast) {
-                    // Request a smaller FAST sink only for this registered mix; the audio server
-                    // has final
-                    // say.
-                    try {
-                        val address: String? =
-                            Reflect.callStaticMethod(
-                                policy.javaClass,
-                                "addressForTag",
-                                audioMix,
-                            ) as String?
-                        val attributes = android.media.AudioAttributes.Builder()
-                        Reflect.callMethod(attributes, "setInternalCapturePreset", 8)
-                        Reflect.callMethod(attributes, "addTag", address)
-                        Reflect.callMethod(attributes, "addTag", "fixedVolume")
-                        val inputFormat =
-                            android.media.AudioFormat.Builder(format)
-                                .setChannelMask(AudioFormat.CHANNEL_IN_STEREO)
-                                .build()
-                        val flagsClass =
-                            Reflect.findClass(
-                                "android.media.audio.common.AudioInputFlags",
-                                loader,
-                            )
-                        val fastFlag: Int =
-                            1 shl Reflect.getStaticIntField(flagsClass, "FAST")
-                        created =
-                            Reflect.newInstance(
-                                AudioRecord::class.java,
-                                attributes.build(),
-                                inputFormat,
-                                blockSamples * 2,
-                                AudioManager.AUDIO_SESSION_ID_GENERATE,
-                                context,
-                                0,
-                                fastFlag,
-                            ) as AudioRecord?
-                        if (created!!.getState() != AudioRecord.STATE_INITIALIZED) {
-                            created!!.release()
-                            created = null
-                        }
-                        captureRequest = if (created != null) 1 else 2
-                    } catch (ignored: Throwable) {
-                        if (created != null) created.release()
-                        created = null
-                        captureRequest = 2
-                    }
-                }
-                if (created == null) {
-                    // The builder overload can honor a smaller allocation on newer compatible
-                    // frameworks.
-                    try {
-                        created =
-                            Reflect.callMethod(
-                                policy,
-                                "createAudioRecordSink",
-                                audioMix,
-                                android.media.AudioRecord.Builder()
-                                    .setBufferSizeInBytes(blockSamples * 2),
-                            ) as AudioRecord?
-                    } catch (ignored: Throwable) {
-                        created =
-                            Reflect.callMethod(policy, "createAudioRecordSink", audioMix)
-                                as AudioRecord?
-                    }
-                }
-                check(!(created == null || created.getState() != AudioRecord.STATE_INITIALIZED)) {
-                    "Audio sink unavailable"
-                }
-                record = created
-                client.linkToDeath(this, 0)
-                record.startRecording()
-                check(record.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) {
-                    "Recording failed"
-                }
-            } catch (e: Throwable) {
-                if (created != null) created.release()
+            val opened =
                 try {
-                    client.unlinkToDeath(this, 0)
-                } catch (ignored: RuntimeException) {}
+                    try {
+                        // まず AirPlay 2 ネイティブの 44100 Hz を試行する
+                        openCaptureAtRate(
+                            manager,
+                            loader,
+                            builtRule,
+                            PcmResampler.TARGET_RATE,
+                            settings.effectiveBlockMs(),
+                            fast,
+                        )
+                    } catch (firstError: Throwable) {
+                        // r_submix が 48000 Hz 固定の端末（HIDL Audio HAL 等）は 48000 Hz で開いて変換する
+                        Log.i(
+                            "HomePodBridgeCapture",
+                            "44100Hz capture unavailable (${firstError.javaClass.simpleName}); retrying 48000Hz",
+                        )
+                        openCaptureAtRate(
+                            manager,
+                            loader,
+                            builtRule,
+                            PcmResampler.FALLBACK_RATE,
+                            settings.effectiveBlockMs(),
+                            fast,
+                        )
+                    }
+                } catch (e: Throwable) {
+                    policyCallbacks.quitSafely()
+                    throw IllegalStateException("System audio initialization failed", e)
+                }
+            policy = opened.policy
+            registration = opened.registration
+            record = opened.record
+            captureSampleRate = opened.sampleRate
+            captureBlockBytes = opened.blockBytes
+            captureRequest = opened.captureRequest
+            probeSource = if (silentProbe) SilentProbeSource() else null
+            try {
+                client.linkToDeath(this, 0)
+            } catch (e: Throwable) {
+                try {
+                    record.stop()
+                } catch (_: RuntimeException) {}
+                record.release()
                 try {
                     Reflect.callMethod(manager, "unregisterAudioPolicy", policy)
                 } catch (ignored: Throwable) {}
                 policyCallbacks.quitSafely()
                 throw IllegalStateException("System audio initialization failed", e)
             }
+            Log.i(
+                "HomePodBridgeCapture",
+                "System audio opened sampleRate=$captureSampleRate bufferFrames=${record.bufferSizeInFrames} fastReq=$captureRequest",
+            )
             val thread = Thread({
                 try {
                     pump()
@@ -570,16 +645,22 @@ class SystemAudioBridge(context: Context, modulePath: String?) : Binder() {
                     val channel = (output as FileOutputStream).getChannel()
                     val capture =
                         PcmCaptureReader(
-                            blockSamples * 2,
+                            captureBlockBytes,
                             timed,
                             PcmCaptureReader.Reader { buffer: ByteBuffer?, length: Int, mode: Int ->
                                 record.read(buffer!!, length, mode)
                             },
                         )
-                    val bytes = capture.buffer
+                    val rawBytes = capture.buffer
+                    val resampler =
+                        if (captureSampleRate != PcmResampler.TARGET_RATE)
+                            PcmResampler(captureSampleRate, PcmResampler.TARGET_RATE)
+                        else null
+                    val resampledBytes =
+                        resampler?.let { ByteBuffer.allocateDirect(it.maxOutputBytes(captureBlockBytes)) }
                     val timestamp = AudioTimestamp()
                     val header = ByteBuffer.allocateDirect(16)
-                    val packet = arrayOf<ByteBuffer?>(header, bytes)
+                    val packet = arrayOf<ByteBuffer?>(header, resampledBytes ?: rawBytes)
                     var maxReadUs: Long = 0
                     var maxWriteUs: Long = 0
                     var latestAgeUs: Long = -1
@@ -595,15 +676,25 @@ class SystemAudioBridge(context: Context, modulePath: String?) : Binder() {
                         if (count == 0) continue
                         if (count % 4 != 0) break
                         readFrames += (count / 4).toLong()
-                        bytes.position(0).limit(count)
+                        val outBuf: ByteBuffer
+                        val outCount: Int
+                        if (resampler != null && resampledBytes != null) {
+                            outCount = resampler.process(rawBytes, count, resampledBytes)
+                            if (outCount <= 0) continue
+                            outBuf = resampledBytes
+                        } else {
+                            rawBytes.position(0).limit(count)
+                            outBuf = rawBytes
+                            outCount = count
+                        }
                         if (timed) {
                             header.clear()
-                            header.putInt(PcmPipe.MAGIC).putInt(count).putLong(readEnd).flip()
+                            header.putInt(PcmPipe.MAGIC).putInt(outCount).putLong(readEnd).flip()
                             while (
-                                (header.hasRemaining() || bytes.hasRemaining()) && !closed.get()
+                                (header.hasRemaining() || outBuf.hasRemaining()) && !closed.get()
                             ) channel.write(packet)
                         } else {
-                            while (bytes.hasRemaining() && !closed.get()) channel.write(bytes)
+                            while (outBuf.hasRemaining() && !closed.get()) channel.write(outBuf)
                         }
                         val writeEnd = System.nanoTime()
                         val readUs: Long = (readEnd - readBegin) / 1000
@@ -623,7 +714,7 @@ class SystemAudioBridge(context: Context, modulePath: String?) : Binder() {
                                     latestAgeUs =
                                         ((System.nanoTime() - timestamp.nanoTime +
                                             (timestamp.framePosition - readFrames) * 1000000000L /
-                                                44100) / 1000)
+                                                captureSampleRate.toLong()) / 1000)
                                     ageObservedAt = System.nanoTime()
                                     if (observations < 5)
                                         Log.i(
@@ -646,7 +737,7 @@ class SystemAudioBridge(context: Context, modulePath: String?) : Binder() {
                                     writeUs,
                                     maxWriteUs,
                                     (record.getBufferSizeInFrames()).toLong(),
-                                    (blockSamples / 2).toLong(),
+                                    (captureBlockBytes / 4).toLong(),
                                     (captureRequest).toLong(),
                                     if (probeSource == null) 0 else probeSource.writtenFrames(),
                                 )
@@ -711,6 +802,15 @@ class SystemAudioBridge(context: Context, modulePath: String?) : Binder() {
             }
         }
     }
+
+    private data class OpenedCapture(
+        val policy: Any,
+        val registration: String?,
+        val record: AudioRecord,
+        val sampleRate: Int,
+        val blockBytes: Int,
+        val captureRequest: Int,
+    )
 
     companion object {
         private const val CALLER_VERIFY_CACHE_MS = 30_000L

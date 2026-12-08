@@ -87,6 +87,7 @@ private constructor(
     ) : this(context, source, whole, zero, pulse, 800, timing != null, timing)
 
     init {
+        var hostConnected = false
         try {
             if (
                 testTarget != 800 &&
@@ -183,6 +184,7 @@ private constructor(
                 if ((poll.revents.toInt() and OsConstants.POLLIN) == 0)
                     throw IOException("No HAL host")
                 socket = server.accept()
+                hostConnected = true
                 socket!!.setSoTimeout(if (shortPeriod) 16000 else 8000)
                 if (socket!!.getPeerCredentials().getUid() != 0)
                     throw SecurityException("Root host required")
@@ -217,7 +219,8 @@ private constructor(
             }
         } catch (unavailable: Throwable) {
             close()
-            val safe = awaitCleanup(5000)
+            // ホストがソケット接続前（su 拒否・起動失敗など）に終了しており HAL 未操作であれば安全にフォールバック可能
+            val safe = awaitCleanup(5000) || (!hostConnected && result == null && process?.isAlive != true)
             throw RootHalInput.StartupException(unavailable, safe)
         }
     }
@@ -247,5 +250,118 @@ private constructor(
         try {
             if (process != null) process!!.getOutputStream().close()
         } catch (ignored: IOException) {}
+    }
+
+    companion object {
+        private const val AIDL_R_SUBMIX_DESCRIPTOR = "android.hardware.audio.core.IModule"
+        private const val AIDL_R_SUBMIX_SERVICE = "$AIDL_R_SUBMIX_DESCRIPTOR/r_submix"
+        private const val PINNED_AUDIOSERVER_SHA256 =
+            "78d47cf72768eff61e5e47ad96c5cd10e6779b97301cf01c135bccda05c9e201"
+        @Volatile private var cachedDedicatedHalAvailable: Boolean? = null
+        @Volatile private var cachedShortMixerPeriodAvailable: Boolean? = null
+
+        /**
+         * 端末が専用 HAL 経路の対応対象（AIDL `IModule/r_submix` V3/V4 + 既知公式ハッシュ）を搭載しているかを軽量判定する。
+         * HIDL Audio HAL 端末（arrows 等）では即座に false を返し、Pixel 9 (V4) や Galaxy (V3) では true を返す。
+         */
+        @JvmStatic
+        fun isDedicatedHalAvailable(): Boolean {
+            cachedDedicatedHalAvailable?.let { return it }
+            val detected =
+                try {
+                    val manager = Class.forName("android.os.ServiceManager")
+                    val checkService = manager.getMethod("checkService", String::class.java)
+                    val binder =
+                        checkService.invoke(null, AIDL_R_SUBMIX_SERVICE) as? android.os.IBinder
+                    if (binder == null) {
+                        false
+                    } else {
+                        checkAidlCompatibility(binder)
+                    }
+                } catch (_: Throwable) {
+                    // 非公開 API アクセス制限時のみ従来どおり実行時フォールバックに委ねる
+                    true
+                }
+            cachedDedicatedHalAvailable = detected
+            return detected
+        }
+
+        /**
+         * 短縮ミキサー周期（バイナリ固定オフセット依存）が現在の端末ビルドでサポートされているかを事前判定する。
+         * 非対応ビルド（Pixel 9 V4 等）では不要な初回起動失敗・リトライ遅延を省き、直接通常の専用 HAL FMQ 経路へ進む。
+         */
+        @JvmStatic
+        fun isShortMixerPeriodAvailable(): Boolean {
+            cachedShortMixerPeriodAvailable?.let { return it }
+            val supported =
+                try {
+                    val file = File("/system/bin/audioserver")
+                    if (!file.canRead() || file.length() <= 0L || file.length() > 4194304L) {
+                        // 読み取り権限がない場合のみ従来の実行時フォールバックに委ねる
+                        true
+                    } else {
+                        val digest = java.security.MessageDigest.getInstance("SHA-256")
+                        file.inputStream().use { input ->
+                            val buf = ByteArray(16384)
+                            while (true) {
+                                val read = input.read(buf)
+                                if (read <= 0) break
+                                digest.update(buf, 0, read)
+                            }
+                        }
+                        val hex = digest.digest().joinToString("") { "%02x".format(it) }
+                        hex == PINNED_AUDIOSERVER_SHA256
+                    }
+                } catch (_: Throwable) {
+                    true
+                }
+            cachedShortMixerPeriodAvailable = supported
+            return supported
+        }
+
+        private fun checkAidlCompatibility(binder: android.os.IBinder): Boolean {
+            val version = transactReadInt(binder, 16777215) ?: return true
+            val hash = transactReadString(binder, 16777214) ?: return true
+            return net.ryuya_dev.homepodbridge.halprobe.ReadOnlyHalState.isSupportedVersionHash(
+                version,
+                hash,
+            )
+        }
+
+        private fun transactReadInt(binder: android.os.IBinder, code: Int): Int? {
+            val input = android.os.Parcel.obtain()
+            val reply = android.os.Parcel.obtain()
+            return try {
+                input.writeInterfaceToken(AIDL_R_SUBMIX_DESCRIPTOR)
+                if (!binder.transact(code, input, reply, 0)) null
+                else {
+                    reply.readException()
+                    reply.readInt()
+                }
+            } catch (_: Throwable) {
+                null
+            } finally {
+                input.recycle()
+                reply.recycle()
+            }
+        }
+
+        private fun transactReadString(binder: android.os.IBinder, code: Int): String? {
+            val input = android.os.Parcel.obtain()
+            val reply = android.os.Parcel.obtain()
+            return try {
+                input.writeInterfaceToken(AIDL_R_SUBMIX_DESCRIPTOR)
+                if (!binder.transact(code, input, reply, 0)) null
+                else {
+                    reply.readException()
+                    reply.readString()
+                }
+            } catch (_: Throwable) {
+                null
+            } finally {
+                input.recycle()
+                reply.recycle()
+            }
+        }
     }
 }

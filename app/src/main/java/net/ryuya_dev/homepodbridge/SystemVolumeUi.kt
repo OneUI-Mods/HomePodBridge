@@ -24,45 +24,77 @@ object SystemVolumeUi {
                     "com.android.systemui.volume.VolumeDialogControllerImpl",
                     loader,
                 )
-            VolumeUiSymbols.findAndHookMethod(
-                controller,
-                "onVolumeChangedW",
-                Int::class.javaPrimitiveType,
-                Int::class.javaPrimitiveType,
-                object : HookCallback() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
-                        val endpoint = SystemVolumeUi.active
-                        if (endpoint == null || param.args[0] as Int? != AudioManager.STREAM_MUSIC)
-                            return
-                        if (endpoint.redirectLocalUi(param.thisObject ?: return, param.args[1] as Int))
-                            param.setResult(false)
-                    }
-                },
-            )
+            val volumeChangedHooks =
+                VolumeUiSymbols.hookAllMethods(
+                    controller,
+                    "onVolumeChangedW",
+                    object : HookCallback() {
+                        override fun beforeHookedMethod(param: MethodHookParam) {
+                            val endpoint = SystemVolumeUi.active
+                            // AOSP/One UI は (int stream, int flags)、Motorola/FCNT 等は (int stream, int flags, boolean) を持つ
+                            if (
+                                endpoint == null ||
+                                    param.args.size < 2 ||
+                                    param.args[0] as? Int != AudioManager.STREAM_MUSIC
+                            )
+                                return
+                            val flags = param.args[1] as? Int ?: return
+                            if (endpoint.redirectLocalUi(param.thisObject ?: return, flags))
+                                param.setResult(false)
+                        }
+                    },
+                )
+            check(volumeChangedHooks.isNotEmpty()) { "onVolumeChangedW unavailable" }
             val callbacks =
-                VolumeUiSymbols.findClass(
+                VolumeUiSymbols.findClassIfExists(
                     "com.android.systemui.volume.VolumeDialogControllerImpl\$MediaSessionsCallbacks",
                     loader,
                 )
-            VolumeUiSymbols.hookAllMethods(
-                callbacks,
-                "onRemoteUpdate",
-                object : HookCallback() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
-                        val endpoint = SystemVolumeUi.active
-                        if (endpoint != null && param.args.size == 3) {
-                            val name = endpoint.receiverNameFor(param.args[0])
-                            if (name != null) param.args[1] = name
-                        }
-                    }
+            val remoteUpdateHooks =
+                if (callbacks != null) {
+                    VolumeUiSymbols.hookAllMethods(
+                        callbacks,
+                        "onRemoteUpdate",
+                        object : HookCallback() {
+                            override fun beforeHookedMethod(param: MethodHookParam) {
+                                val endpoint = SystemVolumeUi.active
+                                if (endpoint != null && param.args.size == 3) {
+                                    val name = endpoint.receiverNameFor(param.args[0])
+                                    if (name != null) param.args[1] = name
+                                }
+                            }
 
-                    override fun afterHookedMethod(param: MethodHookParam) {
-                        val endpoint = SystemVolumeUi.active
-                        if (endpoint != null && param.args.size == 3 && !param.hasThrowable())
-                            endpoint.rememberRemoteStream(param.thisObject, param.args[0])
-                    }
-                },
-            )
+                            override fun afterHookedMethod(param: MethodHookParam) {
+                                val endpoint = SystemVolumeUi.active
+                                if (endpoint != null && param.args.size == 3 && !param.hasThrowable())
+                                    endpoint.rememberRemoteStream(param.thisObject, param.args[0])
+                            }
+                        },
+                    )
+                } else emptySet()
+            if (remoteUpdateHooks.isEmpty()) {
+                // R8 最適化により MediaSessionsCallbacks.onRemoteUpdate がインライン化された ROM 向けフォールバック
+                val mediaSessionsClass =
+                    VolumeUiSymbols.findClassIfExists(
+                        "com.android.settingslib.volume.MediaSessions",
+                        loader,
+                    )
+                if (mediaSessionsClass != null) {
+                    VolumeUiSymbols.hookAllMethods(
+                        mediaSessionsClass,
+                        "updateRemoteH",
+                        object : HookCallback() {
+                            override fun beforeHookedMethod(param: MethodHookParam) {
+                                val endpoint = SystemVolumeUi.active
+                                if (endpoint != null && param.args.size == 3 && param.args[1] is String?) {
+                                    val name = endpoint.receiverNameFor(param.args[0])
+                                    if (name != null) param.args[1] = name
+                                }
+                            }
+                        },
+                    )
+                }
+            }
             SystemVolumeUi.available = true
             val reducer =
                 VolumeUiSymbols.findClassIfExists(

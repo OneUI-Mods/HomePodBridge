@@ -617,7 +617,9 @@ constructor(
             .withShortMixerPeriod(selected == 1)!!
             .withShortAudioPackets(selected == 1)!!
             .withShortPacketFrames(88)!!
-            .withReceiverTiming(ReceiverTiming.linked(if (selected == 1) 50 else 1500))
+            .withReceiverTiming(
+                ReceiverTiming.linked(if (selected == 1) DEFAULT_LOW_LATENCY_MS else 1500),
+            )
     }
 
     fun effectiveShortMixerPeriod(): Boolean {
@@ -625,9 +627,9 @@ constructor(
     }
 
     fun effectiveShortAudioPackets(): Boolean {
-        // 低遅延・超低遅延プリセットで専用HAL有効時は短縮パケットを既定利用し、
-        // 352フレーム(8ms)時のパケット化先行ロスによるジッタ余白圧迫を防ぐ。
-        return effectiveDedicatedCapture() && (ultraLowLatency || lowLatency || shortAudioPackets)
+        // 低遅延・超低遅延プリセット、およびマニュアルで短縮パケットを指定した場合は
+        // 専用HAL・標準SystemUI経路の双方で短縮パケットを有効化し、352フレーム(8ms)時の先行遅延を防ぐ。
+        return ultraLowLatency || lowLatency || (manualMode && shortAudioPackets)
     }
 
     fun withShortPacketFrames(frames: Int): StreamSettings {
@@ -661,7 +663,12 @@ constructor(
     }
 
     fun packetFramesForBackend(dedicatedActive: Boolean): Int {
-        if (!dedicatedActive || !effectiveShortAudioPackets()) return 352
+        if (!effectiveShortAudioPackets()) return 352
+        if (!dedicatedActive) {
+            // System UI 標準取り込み経路（arrows M08 / HIDL 端末など）でも 2 ms 読み出しと組み合わせて
+            // 88 フレーム (2.00 ms) ショートパケットを許可し、パケット化遅延を 8 ms → 2 ms へ短縮する。
+            return 88
+        }
         return if (ultraLowLatency) 88 else shortPacketFrames
     }
 
@@ -721,7 +728,7 @@ constructor(
 
     fun effectiveLatencyMs(): Int {
         return if (ultraLowLatency) ultraLatencyMs
-        else if (lowLatency) 50
+        else if (lowLatency) DEFAULT_LOW_LATENCY_MS
         else if (highQuality) 1500 else latencyMs
     }
 
@@ -774,7 +781,8 @@ constructor(
             receiverTiming =
                 ReceiverTiming.linked(
                     if (ultraLowLatency) ultraLatencyMs
-                    else if (lowLatency) 50 else if (highQuality) 1500 else latencyMs
+                    else if (lowLatency) DEFAULT_LOW_LATENCY_MS
+                    else if (highQuality) 1500 else latencyMs
                 )
         }
 
@@ -802,6 +810,8 @@ constructor(
     }
 
     companion object {
+        /** 低遅延モードの既定目標遅延 (ms)。攻める用途の超低遅延モードと分け、普段使いで途切れにくい余裕を持たせる。 */
+        const val DEFAULT_LOW_LATENCY_MS: Int = 100
         /** 超低遅延モードの初期目標遅延 (ms)。環境別の最小発音値（目安55ms前後）に対し一定の余裕を持つ値。 */
         const val DEFAULT_ULTRA_LATENCY_MS: Int = 80
         /** 超低遅延モードの調整スライダー下限 (ms)。数値入力枠では10msまで入力可能。 */

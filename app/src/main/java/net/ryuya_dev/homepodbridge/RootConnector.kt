@@ -19,7 +19,7 @@ import kotlin.jvm.JvmStatic
 
 object RootConnector {
     internal val supportedOnPlatform: Boolean
-        get() = Build.VERSION.SDK_INT >= 37
+        get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM
 
     @JvmStatic
     @Throws(RemoteException::class)

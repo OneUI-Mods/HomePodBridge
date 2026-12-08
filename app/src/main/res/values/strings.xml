@@ -65,7 +65,7 @@
     <string name="compressed_audio">Reduce audio data · Lossless ALAC</string>
     <string name="compressed_audio_description">ON compresses audio without changing samples. OFF restores uncompressed ALAC frames. Independent of the audio profile. Data savings depend on the sound; compression may not reduce delay. Changes reconnect at 0% volume.</string>
     <string name="tuning_description">Fine-tune delay and buffering. Applying values switches both audio profiles off and retains the compression choice.</string>
-    <string name="low_latency_description">2 ms capture blocks and a 50 ms receiver target. Shorter targets may connect without audible playback. This is not measured end-to-end delay. Adaptive buffering starts near 8 ms; turn it off for a 0 ms reserve. Turn this mode off if dropouts increase. Applying Latency and buffers switches to custom settings. Changes reconnect at 0% volume.</string>
+    <string name="low_latency_description">2 ms capture blocks and a comfortable 100 ms receiver target. Use Ultra-low latency if you want to tune closer to the minimum. This is not measured end-to-end delay. Adaptive buffering starts near 8 ms; turn it off for a 0 ms reserve. Turn this mode off if dropouts increase. Applying Latency and buffers switches to custom settings. Changes reconnect at 0% volume.</string>
     <string name="adaptive_buffer">Adaptive buffer · Low latency only</string>
     <string name="profile_values_adaptive">Reserve auto 8–48 ms · Capture %1$.1f ms · Presentation target %2$d ms\nChanging profiles reconnects at 0%% volume.</string>
     <string name="adaptive_buffer_description">Starts near 8 ms and increases only as needed after input shortages, up to 48 ms. Reduces again during sustained silence, trimming only excess zero samples. Audible samples are retained. Each new connection starts small. OFF uses a 0 ms reserve. Changes reconnect at 0% volume.</string>
@@ -83,7 +83,7 @@
     <string name="system_connecting">Preparing the system audio connection…</string>
     <string name="preparing_sharing">Preparing audio sharing…</string>
     <string name="system_unavailable_title">System audio connection unavailable</string>
-    <string name="system_unavailable_description">The System UI connection did not become ready. Enable this module for System UI in Vector and reload it with GalaxyReload, then retry. Standard sharing is optional and opens Android’s screen and audio sharing permission.</string>
+    <string name="system_unavailable_description">The System UI connection did not become ready. Enable this module for System UI in Vector and reload System UI (e.g. with GalaxyReload or a System UI restart), then retry. Standard sharing is optional and opens Android’s screen and audio sharing permission.</string>
     <string name="system_retry">Retry system connection</string>
     <string name="standard_sharing">Use standard sharing</string>
     <string name="system_missing">Enable the module for System UI in Vector, then reload SystemUI.</string>
@@ -162,12 +162,12 @@
     <string name="short_audio_packets">Shorter audio packets (experimental)</string>
     <string name="short_audio_packets_description">In dedicated Low latency mode, group about 2 ms of audio per packet instead of 8 ms. Audio remains lossless. This increases packet count and is unverified with HomePod. Turn off if playback fails. Standard capture and high quality keep 8 ms packets. Changes reconnect at 0% volume.</string>
     <string name="short_mixer_period">Shorter phone mixer period (experimental)</string>
-    <string name="short_mixer_period_description">Uses a 1.09 ms phone mixer period on compatible rooted Galaxy devices. Requires Low latency and Dedicated capture. Incompatible routes use fallback capture. This does not set the HomePod delay.</string>
+    <string name="short_mixer_period_description">Uses a 1.09 ms phone mixer period on compatible rooted AIDL Audio HAL devices. Requires Low latency and Dedicated capture. Unsupported devices or incompatible routes automatically use fallback capture. This does not set the HomePod delay.</string>
     <string name="capture_backend_short">Dedicated capture active · 1.09 ms phone mixer</string>
     <string name="profile_choose">Choose playback profile</string>
     <string name="profile_balanced">Standard</string>
     <string name="profile_manual">Fully manual</string>
-    <string name="profiles_description">Choose one profile. Low latency uses the dedicated path with 88-frame packets and 50 ms target; Ultra-low latency pairs 88-frame (2 ms) native PCM, Ambient LLVAD, 0 ms min wait, 1.09 ms mixer, and Wi-Fi priority with a single adjustable latency slider and input box. High quality prioritizes stability; Fully manual exposes all numeric overrides.</string>
+    <string name="profiles_description">Choose one profile. Low latency uses 88-frame packets with a comfortable 100 ms target; Ultra-low latency pairs 88-frame (2 ms) native PCM, Ambient LLVAD, 0 ms min wait, 1.09 ms mixer, and Wi-Fi priority with a single adjustable latency slider and input box. High quality prioritizes stability; Fully manual exposes all numeric overrides.</string>
     <string name="ultra_latency_title">Ultra-low latency target (ms)</string>
     <string name="ultra_latency_hint">Target latency (10–2000)</string>
     <string name="ultra_latency_help">Adjust with the slider (40–200 ms) or numeric box (10–2000 ms). Values below your receiver\'s floor (around 55 ms) produce silence; smaller values are more prone to dropouts.</string>

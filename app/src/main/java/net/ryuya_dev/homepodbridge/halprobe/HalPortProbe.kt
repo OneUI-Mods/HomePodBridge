@@ -1078,31 +1078,34 @@ private constructor(nonce: UUID, rate: Int, fast: Boolean, registration: String?
         }
 
         @JvmStatic
+        @JvmOverloads
         @Throws(Exception::class)
-        fun rootPreflight() {
+        fun rootPreflight(requireBinaryPins: Boolean = true) {
             if (Process.myUid() != 0) throw SecurityException("Root-owned transport required")
-            val pins =
-                arrayOf<Array<String?>?>(
-                    arrayOf<String?>(
-                        "/vendor/lib64/libaudioserviceexampleimpl.so",
-                        "ef1bad7d1ae1d66a6ac6b39a009fba43e00031bb9a3316e435965d4e91564d61",
-                    ),
-                    arrayOf<String?>(
-                        "/vendor/lib64/libnbaio_mono.so",
-                        "c363ecab034babaa344163bc4aaf67dfe42945055c433e0640ba555b86d159aa",
-                    ),
-                )
-            for (pin in pins) {
-                val file = Path.of(pin!![0])
-                if (
-                    Files.size(file) > 4194304 ||
-                        (HexFormat.of()
-                            .formatHex(
-                                MessageDigest.getInstance("SHA-256")
-                                    .digest(Files.readAllBytes(file))
-                            ) != pin!![1])
-                )
-                    throw SecurityException("Unsupported vendor build")
+            if (requireBinaryPins) {
+                val pins =
+                    arrayOf<Array<String?>?>(
+                        arrayOf<String?>(
+                            "/vendor/lib64/libaudioserviceexampleimpl.so",
+                            "ef1bad7d1ae1d66a6ac6b39a009fba43e00031bb9a3316e435965d4e91564d61",
+                        ),
+                        arrayOf<String?>(
+                            "/vendor/lib64/libnbaio_mono.so",
+                            "c363ecab034babaa344163bc4aaf67dfe42945055c433e0640ba555b86d159aa",
+                        ),
+                    )
+                for (pin in pins) {
+                    val file = Path.of(pin!![0])
+                    if (
+                        Files.size(file) > 4194304 ||
+                            (HexFormat.of()
+                                .formatHex(
+                                    MessageDigest.getInstance("SHA-256")
+                                        .digest(Files.readAllBytes(file))
+                                ) != pin!![1])
+                    )
+                        throw SecurityException("Unsupported vendor build")
+                }
             }
             val query =
                 ProcessBuilder("dumpsys", "android.hardware.audio.core.IModule/r_submix").start()
