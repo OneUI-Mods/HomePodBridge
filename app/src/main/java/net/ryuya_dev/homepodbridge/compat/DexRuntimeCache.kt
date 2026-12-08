@@ -1,31 +1,61 @@
 package net.ryuya_dev.homepodbridge.compat
 
 import android.content.Context
+import android.content.pm.ApplicationInfo
+import android.net.Uri
+import android.os.Bundle
 import org.luckypray.dexkit.DexKitBridge
 
-/** Persistent cache for feature-specific call graphs; no bridge on a hit, including failures. */
+/**
+ * 機能別 DexKit 解析結果の永続キャッシュ。
+ * ヒット時は `libdexkit.so` をロードせず、モジュール更新時の道連れ終了を避けるため
+ * 不安定プロバイダクライアント経由でモジュール側ストアと通信する。
+ */
 object DexRuntimeCache {
     @Volatile private var hostContext: Context? = null
 
+    /** モジュールの [ApplicationInfo] を登録し、3 段ネイティブロードを有効化する。 */
+    fun configureModule(info: ApplicationInfo) {
+        DexKitNative.configureModule(info)
+    }
+
+    /** ホストプロセスの [Context] を登録する。 */
     fun configure(context: Context) {
         hostContext = context
     }
 
+    /** 不安定プロバイダクライアント経由で安全に `call` を実行する。 */
+    internal fun callUnstable(
+        context: Context,
+        uri: Uri,
+        method: String,
+        arg: String?,
+        extras: Bundle?,
+    ): Bundle? {
+        val client = context.contentResolver.acquireUnstableContentProviderClient(uri) ?: return null
+        return try {
+            client.call(method, arg, extras)
+        } finally {
+            runCatching { client.close() }
+        }
+    }
+
+    /** キャッシュを参照し、未解決時のみ [block] を実行して結果を永続化する。 */
     fun query(
         apk: String,
         rule: String,
         block: (DexKitBridge) -> Map<String, String?>,
     ): Map<String, String?> {
         val context = checkNotNull(hostContext) { "Discovery cache not configured" }
-        val uri = android.net.Uri.parse("content://${DexKitConfig.MODULE_ID}.dexkit/ready")
+        val uri = Uri.parse("content://${DexKitConfig.MODULE_ID}.dexkit/ready")
         val request =
-            android.os.Bundle().apply {
+            Bundle().apply {
                 putString("apk", apk)
                 putString("rule", rule)
             }
         val start =
             checkNotNull(
-                context.contentResolver.call(uri, "feature_begin", context.packageName, request)
+                callUnstable(context, uri, "feature_begin", context.packageName, request)
             )
         val token = start.getString("token")
         val result =
@@ -34,7 +64,7 @@ object DexRuntimeCache {
             } else {
                 val explored =
                     try {
-                        System.loadLibrary("dexkit")
+                        DexKitNative.load()
                         DexKitBridge.create(apk).use { bridge ->
                             bridge.setThreadNum(2)
                             GenerationStore.Result("ready", block(bridge))
@@ -42,14 +72,20 @@ object DexRuntimeCache {
                     } catch (_: Exception) {
                         GenerationStore.Result("failed")
                     } catch (_: LinkageError) {
-                        GenerationStore.Result("native-unavailable")
+                        // 一時的なネイティブロード失敗は永久固定せず、クレームを解放して次回回復可能にする。
+                        request.putString("token", token)
+                        runCatching {
+                            callUnstable(context, uri, "feature_release", context.packageName, request)
+                        }
+                        throw IllegalStateException("Discovery unavailable for this version: native-unavailable")
                     }
                 val bytes = GenerationStore.encode(explored)
                 check(bytes.size <= 512 * 1024) { "Feature result too large" }
                 request.putString("token", token)
                 request.putByteArray("snapshot", bytes)
                 val saved =
-                    context.contentResolver.call(
+                    callUnstable(
+                        context,
                         uri,
                         "feature_finish",
                         context.packageName,

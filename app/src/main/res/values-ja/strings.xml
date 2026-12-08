@@ -209,4 +209,10 @@
     <string name="acoustic_description">短いテスト音をHomePodへ送り、時刻の確認用にマイクを短時間使用します。</string>
     <string name="acoustic_paired_title">スマホとHomePodの遅延を比較中</string>
     <string name="acoustic_paired_description">スマホとHomePodに別々の短い信号を再生し、同じ録音で比較します。</string>
+    <string name="system_guard_title">System UI クラッシュ保護</string>
+    <string name="system_guard_active">正常稼働中：System UI フックを許可しています（直近の異常終了：%1$d / 3 回）。</string>
+    <string name="system_guard_blocked">保護発動中：10分以内に %1$d 回の異常終了を検知したため System UI フックを抑止しています（理由：%2$s）。モジュール／OS 更新または下のボタンでリセット後、System UI を再読み込みしてください。</string>
+    <string name="system_guard_reset">保護をリセット</string>
+    <string name="system_guard_reset_done">System UI クラッシュ保護をリセットしました。System UI を再読み込みするとフックが再開します。</string>
+    <string name="system_status_guard_blocked">クラッシュ保護により System UI フックを一時停止しています。</string>
 </resources>

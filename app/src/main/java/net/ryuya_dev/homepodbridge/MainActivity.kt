@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.DialogInterface
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.content.pm.PackageManager.NameNotFoundException
 import android.content.res.ColorStateList
@@ -90,6 +91,13 @@ class MainActivity : AppCompatActivity(), BridgeState.Observer {
     private var volumeLabel: TextView? = null
     private var volumeHint: TextView? = null
     private var systemStatus: TextView? = null
+    private var guardBannerCard: View? = null
+    private var guardBannerText: TextView? = null
+    private var guardStatusText: TextView? = null
+    private val guardPrefsListener =
+        SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+            runOnUiThread { updateGuardStatus() }
+        }
     private var modeSelection: TextView? = null
     private var captureBackendStatus: TextView? = null
     private var profileSelection: TextView? = null
@@ -241,6 +249,20 @@ class MainActivity : AppCompatActivity(), BridgeState.Observer {
         body!!.addView(timingStatus)
         systemStatus = label("", 14)
         body!!.addView(systemStatus)
+        val guardBanner = LinearLayout(this)
+        guardBanner.setOrientation(LinearLayout.VERTICAL)
+        guardBanner.addView(label(getString(R.string.system_guard_title), 18))
+        guardBannerText = label("", 14)
+        guardBanner.addView(guardBannerText)
+        guardBanner.addView(
+            button(
+                getString(R.string.system_guard_reset),
+                android.view.View.OnClickListener { resetSystemUiGuard() },
+            ),
+        )
+        guardBannerCard = card(guardBanner)
+        guardBannerCard!!.setVisibility(View.GONE)
+        body!!.addView(guardBannerCard)
         body = audioBody
         val modeControls = LinearLayout(this)
         modeControls.setOrientation(LinearLayout.VERTICAL)
@@ -514,6 +536,18 @@ class MainActivity : AppCompatActivity(), BridgeState.Observer {
         receiverTimingSelection = label("", 14)
         body.addView(receiverTimingSelection)
         body.addView(label(getString(R.string.notes), 14))
+        val guardControls = LinearLayout(this)
+        guardControls.setOrientation(LinearLayout.VERTICAL)
+        guardControls.addView(label(getString(R.string.system_guard_title), 18))
+        guardStatusText = label("", 14)
+        guardControls.addView(guardStatusText)
+        guardControls.addView(
+            button(
+                getString(R.string.system_guard_reset),
+                android.view.View.OnClickListener { resetSystemUiGuard() },
+            ),
+        )
+        body.addView(card(guardControls))
         body.addView(
             button(
                 getString(R.string.licenses),
@@ -770,6 +804,9 @@ class MainActivity : AppCompatActivity(), BridgeState.Observer {
 
     override fun onStart() {
         super.onStart()
+        SystemUiGuardStore.preferences(this)
+            .registerOnSharedPreferenceChangeListener(guardPrefsListener)
+        updateGuardStatus()
         RootConnector.request(this)
         BridgeState.observe(this)
         if (
@@ -780,6 +817,8 @@ class MainActivity : AppCompatActivity(), BridgeState.Observer {
     }
 
     override fun onStop() {
+        SystemUiGuardStore.preferences(this)
+            .unregisterOnSharedPreferenceChangeListener(guardPrefsListener)
         sharingAttempt++
         awaitingSystemBridge = false
         sharingHandler.removeCallbacksAndMessages(null)
@@ -957,16 +996,45 @@ class MainActivity : AppCompatActivity(), BridgeState.Observer {
             else if (BridgeState.capture == null) R.string.enable else R.string.stop,
         )
         share!!.setEnabled(!awaitingSystemBridge)
+        val guardStatus = SystemUiGuardStore.read(this)
         systemStatus!!.setText(
             when {
                 !RootConnector.supportedOnPlatform -> R.string.standard_sharing_older
+                guardStatus.blocked -> R.string.system_status_guard_blocked
                 awaitingSystemBridge -> R.string.system_connecting
                 RootConnector.available() -> R.string.system_ready
                 else -> R.string.system_missing
             },
         )
+        updateGuardStatus(guardStatus)
         updateVolumeControls()
         updateSpeakers()
+    }
+
+    /** SystemUI CrashGuard のブロック状態表示とリセット導線を最新化する。 */
+    private fun updateGuardStatus(current: SystemUiGuardStore.Status = SystemUiGuardStore.read(this)) {
+        val message =
+            if (current.blocked) {
+                val reason = current.cause.ifEmpty { SystemUiCrashGuardState.CAUSE_CRASH_LOOP }
+                getString(
+                    R.string.system_guard_blocked,
+                    max(current.crashCount, SystemUiCrashGuardState.LIMIT),
+                    reason,
+                )
+            } else {
+                getString(R.string.system_guard_active, current.crashCount)
+            }
+        guardStatusText?.setText(message)
+        guardBannerText?.setText(message)
+        guardBannerCard?.setVisibility(if (current.blocked) View.VISIBLE else View.GONE)
+    }
+
+    /** ユーザー操作により SystemUI CrashGuard を手動リセットする。 */
+    private fun resetSystemUiGuard() {
+        SystemUiGuardStore.reset(this)
+        RootConnector.request(this)
+        changed()
+        toast(R.string.system_guard_reset_done)
     }
 
     private fun updateSpeakers() {

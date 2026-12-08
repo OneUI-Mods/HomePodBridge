@@ -9,17 +9,32 @@ import java.security.MessageDigest
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 
-/** One durable attempt per generation, including misses, interruption and corrupt results. */
-class GenerationStore(private val directory: File) {
+/**
+ * 世代ごとの DexKit 探索結果を永続管理するストア。
+ *
+ * 中断 (`interrupted`) は最大 [MAX_RETRY_ATTEMPTS] 回までリトライ可能とし、
+ * 一時的な `LinkageError` (`native-unavailable`) はディスクに永久固定しない。
+ */
+class GenerationStore(
+    private val directory: File,
+    private val claimTimeoutMs: Long = DEFAULT_CLAIM_TIMEOUT_MS,
+    private val clock: () -> Long = System::currentTimeMillis,
+) {
+    /** キャッシュに保存される探索結果。 */
     data class Result(val state: String, val bindings: Map<String, String?> = emptyMap())
 
+    /** 既存の完了済みキャッシュのみを読み取る。未完了や一時失敗は null を返す。 */
     fun readExisting(generation: String): Result? {
         val file = File(directory, digest(generation) + ".bin")
-        return if (file.exists()) read(file) else null
+        if (!file.exists()) return null
+        val result = read(file)
+        if (result.state == "native-unavailable") return null
+        if (result.state == "interrupted" && retryAttempts(result) < MAX_RETRY_ATTEMPTS) return null
+        return if (result.state == "interrupted") Result("interrupted") else result
     }
 
     private fun <T> locked(generation: String, block: (File) -> T): T {
-        // mkdirs can return false when another process just created the directory.
+        // 他プロセスが同時にディレクトリを作成した場合に mkdirs が false を返すことがあるため再確認する。
         check(directory.isDirectory || directory.mkdirs() || directory.isDirectory) {
             "Cache directory unavailable"
         }
@@ -38,51 +53,172 @@ class GenerationStore(private val directory: File) {
         }
     }
 
+    /**
+     * キャッシュを読み取り、未探索またはリトライ可能な中断状態であれば [explore] を実行する。
+     * `LinkageError` 発生時は結果を永久固定せず、次回の再試行を許容する。
+     */
     fun readOrExplore(generation: String, explore: () -> Map<String, String?>): Result =
         locked(generation) { file ->
-            if (file.exists()) return@locked read(file)
-            // Persist the claim before touching native code. An interrupted search is terminal.
-            write(file, Result("interrupted"))
+            var attempts = 0
+            if (file.exists()) {
+                val existing = read(file)
+                when (existing.state) {
+                    "interrupted" -> {
+                        attempts = retryAttempts(existing)
+                        if (attempts >= MAX_RETRY_ATTEMPTS) return@locked Result("interrupted")
+                    }
+                    "native-unavailable" -> {
+                        // 旧バージョンの永久固定ファイルが残っている場合も回復を許可する。
+                        attempts = 0
+                    }
+                    else -> return@locked existing
+                }
+            }
+            val nextAttempt = attempts + 1
+            // ネイティブコード実行前に中断マーカーと試行回数を永続化する。
+            write(
+                file,
+                Result(
+                    "interrupted",
+                    mapOf(
+                        KEY_ATTEMPTS to nextAttempt.toString(),
+                        KEY_CLAIMED_AT to clock().toString(),
+                    ),
+                ),
+            )
             val result =
                 try {
                     Result("ready", explore())
                 } catch (_: Exception) {
                     Result("failed")
                 } catch (_: LinkageError) {
-                    Result("native-unavailable")
+                    // 一時的なネイティブロード失敗は永久固定せず、マーカーを削除して回復可能にする。
+                    file.delete()
+                    return@locked Result("native-unavailable")
                 }
             write(file, result)
             result
         }
 
+    /** ホストプロセス側での探索開始時に発行するクレーム結果。 */
     data class ExternalClaim(val result: Result, val token: String?)
 
-    /** The module owns the file even when native exploration runs in a hooked host process. */
+    /**
+     * ホストプロセスによる探索の排他権を取得する。
+     * 同時並行リクエストでは 1 件のみにトークンを発行し、リース期限切れの中断は最大 [MAX_RETRY_ATTEMPTS] 回まで再試行する。
+     */
     fun beginExternal(generation: String): ExternalClaim =
         locked(generation) { file ->
+            val now = clock()
+            var attempts = 0
             if (file.exists()) {
-                val result = read(file)
-                return@locked ExternalClaim(
-                    if (result.state == "interrupted") Result("interrupted") else result,
-                    null,
-                )
+                val existing = read(file)
+                when (existing.state) {
+                    "interrupted" -> {
+                        attempts = retryAttempts(existing)
+                        val claimedAt = existing.bindings[KEY_CLAIMED_AT]?.toLongOrNull() ?: 0L
+                        val leaseActive =
+                            claimedAt > 0L && now >= claimedAt && (now - claimedAt) < claimTimeoutMs
+                        if (leaseActive || attempts >= MAX_RETRY_ATTEMPTS) {
+                            return@locked ExternalClaim(Result("interrupted"), null)
+                        }
+                    }
+                    "native-unavailable" -> {
+                        // 旧バージョンの永久固定ファイルがあっても再試行を許可する。
+                        attempts = 0
+                    }
+                    else -> return@locked ExternalClaim(existing, null)
+                }
             }
             val token = java.util.UUID.randomUUID().toString()
-            write(file, Result("interrupted", mapOf("claim" to token)))
+            val nextAttempt = attempts + 1
+            write(
+                file,
+                Result(
+                    "interrupted",
+                    mapOf(
+                        KEY_CLAIM to token,
+                        KEY_ATTEMPTS to nextAttempt.toString(),
+                        KEY_CLAIMED_AT to now.toString(),
+                    ),
+                ),
+            )
             ExternalClaim(Result("interrupted"), token)
         }
 
-    /** A duplicate, stale or lost claimant can never overwrite a completed result. */
+    /** ホストプロセスでの探索完了結果を保存する。失効または別クレームからの上書きは拒否する。 */
     fun finishExternal(generation: String, token: String, result: Result): Boolean =
         locked(generation) { file ->
             require(result.state in setOf("ready", "failed", "native-unavailable"))
             if (!file.exists()) return@locked false
             val current = read(file)
-            if (current.state != "interrupted" || current.bindings["claim"] != token)
+            if (current.state != "interrupted" || current.bindings[KEY_CLAIM] != token) {
                 return@locked false
+            }
+            if (result.state == "native-unavailable") {
+                // 一時的なネイティブロード失敗はディスクに永久保存せずクレームのみ解放する。
+                file.delete()
+                return@locked true
+            }
             write(file, result)
             true
         }
+
+    /** 一時的な失敗時に保持中の外部クレームを解放し、次回リトライ可能にする。 */
+    fun releaseExternal(generation: String, token: String): Boolean =
+        locked(generation) { file ->
+            if (!file.exists()) return@locked false
+            val current = read(file)
+            if (current.state != "interrupted" || current.bindings[KEY_CLAIM] != token) {
+                return@locked false
+            }
+            file.delete()
+            true
+        }
+
+    /** 指定ダイジェスト集合以外の旧世代キャッシュファイル（`.bin` / `.lock` / `.tmp`）を削除する。 */
+    fun pruneExcept(keepDigests: Set<String>) {
+        val entries = directory.listFiles() ?: return
+        for (entry in entries) {
+            if (!entry.isFile) continue
+            val name = entry.name
+            val base =
+                when {
+                    name.endsWith(".bin.tmp") -> name.removeSuffix(".bin.tmp")
+                    name.endsWith(".bin") -> name.removeSuffix(".bin")
+                    name.endsWith(".lock") -> name.removeSuffix(".lock")
+                    else -> continue
+                }
+            if (base !in keepDigests) {
+                runCatching { entry.delete() }
+            }
+        }
+    }
+
+    /** 複数ルールが同居するディレクトリで、最新 [maxEntries] 件を超える旧世代ファイルを掃除する。 */
+    fun pruneExcess(keepDigest: String, maxEntries: Int = 8) {
+        val bins =
+            directory.listFiles { file -> file.isFile && file.name.endsWith(".bin") }?.toList()
+                ?: return
+        val sorted = bins.sortedByDescending { it.lastModified() }
+        val keep = linkedSetOf(keepDigest)
+        for (file in sorted) {
+            if (keep.size >= maxEntries) break
+            keep += file.name.removeSuffix(".bin")
+        }
+        pruneExcept(keep)
+    }
+
+    /** 保存済みキャッシュをすべて削除し、手動リセット等による再探索を可能にする。 */
+    fun clear() {
+        val entries = directory.listFiles() ?: return
+        for (entry in entries) {
+            if (entry.isFile) runCatching { entry.delete() }
+        }
+    }
+
+    private fun retryAttempts(result: Result): Int =
+        result.bindings[KEY_ATTEMPTS]?.toIntOrNull()?.coerceAtLeast(1) ?: 1
 
     private fun read(file: File): Result =
         try {
@@ -110,7 +246,12 @@ class GenerationStore(private val directory: File) {
     companion object {
         private val locks = java.util.concurrent.ConcurrentHashMap<String, Any>()
         const val MAX_BYTES = 16 * 1024 * 1024
+        const val MAX_RETRY_ATTEMPTS = 3
+        const val DEFAULT_CLAIM_TIMEOUT_MS = 60_000L
         private const val MAGIC = 0x4f554431
+        private const val KEY_CLAIM = "claim"
+        private const val KEY_ATTEMPTS = "attempts"
+        private const val KEY_CLAIMED_AT = "claimedAt"
 
         fun digest(value: String): String {
             val bytes =
@@ -147,7 +288,7 @@ class GenerationStore(private val directory: File) {
 
         fun decode(bytes: ByteArray): Result {
             require(bytes.size <= MAX_BYTES)
-            // Bound decompression before parsing; no Java object deserialization is used.
+            // 解凍サイズを上限で制限して安全に読み取る（Java シリアライズは使用しない）。
             val expanded =
                 GZIPInputStream(ByteArrayInputStream(bytes)).use { input ->
                     val out = ByteArrayOutputStream()

@@ -209,4 +209,10 @@
     <string name="acoustic_description">Short test sounds play on HomePod. The microphone records briefly for timing.</string>
     <string name="acoustic_paired_title">Comparing phone and HomePod delay</string>
     <string name="acoustic_paired_description">Distinct short signals play on the phone and HomePod. Recording briefly for a shared microphone reference.</string>
+    <string name="system_guard_title">System UI crash protection</string>
+    <string name="system_guard_active">Active: System UI hooks are allowed (recent crashes: %1$d / 3).</string>
+    <string name="system_guard_blocked">Paused: System UI hooks were suppressed after %1$d crashes within 10 minutes (%2$s). Update the module/OS or tap Reset protection, then reload System UI.</string>
+    <string name="system_guard_reset">Reset protection</string>
+    <string name="system_guard_reset_done">System UI crash protection was reset. Reload System UI to re-enable hooks.</string>
+    <string name="system_status_guard_blocked">System UI hooks are paused by crash protection.</string>
 </resources>

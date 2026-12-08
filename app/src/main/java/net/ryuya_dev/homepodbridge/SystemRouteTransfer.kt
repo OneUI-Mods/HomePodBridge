@@ -11,6 +11,7 @@ import net.ryuya_dev.homepodbridge.hook.HookCallback
 import net.ryuya_dev.homepodbridge.hook.HookCallback.MethodHookParam
 import net.ryuya_dev.homepodbridge.hook.Hooks
 import net.ryuya_dev.homepodbridge.hook.Reflect
+import net.ryuya_dev.homepodbridge.compat.DexRuntimeCache
 import net.ryuya_dev.homepodbridge.compat.compatibleName
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.concurrent.Volatile
@@ -214,8 +215,13 @@ object SystemRouteTransfer {
         try {
             controlExecutor.execute {
                 try {
-                    val result = context!!.contentResolver.call(
-                        Uri.parse("content://" + RootProtocol.AUTHORITY), method!!, null, args)
+                    val result = DexRuntimeCache.callUnstable(
+                        context!!,
+                        Uri.parse("content://" + RootProtocol.AUTHORITY),
+                        method!!,
+                        null,
+                        args,
+                    )
                     if (result == null || !result.getBoolean("accepted")) failure.run()
                 } catch (error: Exception) {
                     failure.run()

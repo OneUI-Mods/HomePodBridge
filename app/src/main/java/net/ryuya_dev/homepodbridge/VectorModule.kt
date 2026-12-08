@@ -17,6 +17,7 @@ import net.ryuya_dev.homepodbridge.hook.HookCallback
 import net.ryuya_dev.homepodbridge.hook.HookCallback.MethodHookParam
 import net.ryuya_dev.homepodbridge.hook.Hooks
 import net.ryuya_dev.homepodbridge.hook.Reflect
+import net.ryuya_dev.homepodbridge.compat.DexRuntimeCache
 import net.ryuya_dev.homepodbridge.compat.DexSymbols
 import net.ryuya_dev.homepodbridge.startup.FirstUnlockGate
 import io.github.libxposed.api.XposedModule
@@ -38,6 +39,7 @@ class VectorModule : XposedModule() {
     private var host: Context? = null
     private var hostLoader: ClassLoader? = null
     private var registration: BridgeRegistration? = null
+    private var crashGuard: SystemUiCrashGuard? = null
     private var volumePrepared = false
     private var recoveryState: Array<*>? = null
 
@@ -47,6 +49,7 @@ class VectorModule : XposedModule() {
             return
         }
         processName = param.processName
+        DexRuntimeCache.configureModule(moduleApplicationInfo)
         Hooks.attach(this)
     }
 
@@ -70,29 +73,48 @@ class VectorModule : XposedModule() {
                     val context = param.args[0] as? Context ?: return
                     if (param.hasThrowable() || context.packageName != SYSTEM_UI) return
                     bootstrap[0]?.unhook()
-                    firstUnlock.run(context) {
-                        SystemRouteTransfer.context = context
-                        DexSymbols.whenPrepared(context) {
-                            SystemVolumeUi.install(loader)
-                            volumePrepared = true
+                    host = context
+                    hostLoader = loader
+                    // CrashGuard で抑止中でないことを確認した上で SystemUI フックを登録する。
+                    crashGuard = SystemUiCrashGuard.open(context, main) {
+                        installRouteHooks(loader)
+                        firstUnlock.run(context) {
+                            SystemRouteTransfer.context = context
+                            DexSymbols.whenPrepared(context) {
+                                SystemVolumeUi.install(loader)
+                                volumePrepared = true
+                            }
+                            runCatching {
+                                startRegistration(
+                                    context,
+                                    loader,
+                                    SystemAudioBridge(context, moduleApplicationInfo.sourceDir),
+                                )
+                            }.onFailure { Hooks.log(it) }
                         }
-                        runCatching {
-                            startRegistration(context, loader, SystemAudioBridge(context, moduleApplicationInfo.sourceDir))
-                        }.onFailure { Hooks.log(it) }
                     }
                 }
             },
         )
-        installRouteHooks(loader)
     }
 
     override fun onHotReloading(param: HotReloadingParam): Boolean {
         if (processName != SYSTEM_UI) return false
         return MainThreadReload.run(main) {
+            val guard = crashGuard
+            if (guard != null && !guard.readyForHotReload()) return@run false
             val current = registration
             if (current == null) {
-                val fallback = recoveryState ?: return@run false
+                val fallback =
+                    recoveryState
+                        ?: if (guard?.isBlocked() == true && host != null && hostLoader != null) {
+                            arrayOf(host, hostLoader)
+                        } else {
+                            return@run false
+                        }
                 param.setSavedInstanceState(fallback)
+                guard?.retire()
+                crashGuard = null
                 DexSymbols.detachObserver()
                 recoveryState = null
                 return@run true
@@ -103,6 +125,9 @@ class VectorModule : XposedModule() {
                         param.setSavedInstanceState(arrayOf(host, hostLoader))
                     }
                 }) return@run false
+            // ホットリロード時は旧 healthy() タイマーを確実に解除してから終了する。
+            guard?.retire()
+            crashGuard = null
             current.close()
             registration = null
             SystemRouteTransfer.context = null
@@ -118,22 +143,30 @@ class VectorModule : XposedModule() {
         check(context.packageName == SYSTEM_UI && param.processName == SYSTEM_UI)
         onModuleLoaded(param)
         check(MainThreadReload.run(main) {
+            host = context
+            hostLoader = context.classLoader
             recoveryState = state
             param.oldHookHandles.forEach { it.unhook() }
-            DexSymbols.whenPrepared(context, requireProof = true) {
-                if (recoveryState !== state) return@whenPrepared
-                runCatching {
-                    val loader = context.classLoader
-                    installRouteHooks(loader)
-                    SystemVolumeUi.install(loader)
-                    volumePrepared = true
-                    SystemRouteTransfer.context = context
-                    startRegistration(context, loader, SystemAudioBridge(context, moduleApplicationInfo.sourceDir)) {
-                        Hooks.log("ONEUI_MODS_HOT_RELOAD package=${BuildConfig.APPLICATION_ID} " +
-                            "version=${BuildConfig.VERSION_CODE} pid=${Process.myPid()}")
-                    }
-                    recoveryState = null
-                }.onFailure { error -> Hooks.log(error) }
+            crashGuard = SystemUiCrashGuard.open(context, main) {
+                DexSymbols.whenPrepared(context, requireProof = true) {
+                    if (recoveryState !== state) return@whenPrepared
+                    runCatching {
+                        val loader = context.classLoader
+                        installRouteHooks(loader)
+                        SystemVolumeUi.install(loader)
+                        volumePrepared = true
+                        SystemRouteTransfer.context = context
+                        startRegistration(
+                            context,
+                            loader,
+                            SystemAudioBridge(context, moduleApplicationInfo.sourceDir),
+                        ) {
+                            Hooks.log("ONEUI_MODS_HOT_RELOAD package=${BuildConfig.APPLICATION_ID} " +
+                                "version=${BuildConfig.VERSION_CODE} pid=${Process.myPid()}")
+                        }
+                        recoveryState = null
+                    }.onFailure { error -> Hooks.log(error) }
+                }
             }
             true
         }) { "SystemUI main thread was unavailable" }
@@ -238,8 +271,13 @@ class VectorModule : XposedModule() {
                 var retryNeeded = false
                 try {
                     val data = Bundle().apply { putBinder("bridge", bridge) }
-                    val result = context.contentResolver.call(
-                        Uri.parse("content://" + RootProtocol.AUTHORITY), "register", null, data)
+                    val result = DexRuntimeCache.callUnstable(
+                        context,
+                        Uri.parse("content://" + RootProtocol.AUTHORITY),
+                        "register",
+                        null,
+                        data,
+                    )
                     checkNotNull(result) { "Provider did not register the bridge" }
                     Hooks.log("HomePod Bridge: system audio bridge registered")
                     onRegistered?.invoke()

@@ -31,12 +31,34 @@ class SystemBridgeProvider : ContentProvider() {
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
         try {
             val callingUid = Binder.getCallingUid()
-            if (callingUid != resolveSystemUiUid()) {
+            val own = callingUid == context!!.applicationInfo.uid
+            if (!own && callingUid != resolveSystemUiUid()) {
                 // UIDが変わっていた場合に備えて1度だけ再照会して検証する
                 cachedSystemUiUid = -1
                 if (callingUid != resolveSystemUiUid())
                     throw SecurityException("Only SystemUI can control routes")
             }
+            if ("guard_config" == method) {
+                val current = SystemUiGuardStore.read(context!!)
+                return Bundle().apply {
+                    putLong("resetEpoch", current.resetEpoch)
+                    putBoolean("blocked", current.blocked)
+                }
+            }
+            if ("guard_status" == method && extras != null) {
+                SystemUiGuardStore.saveReported(
+                    context = context!!,
+                    blocked = extras.getBoolean("blocked", false),
+                    crashCount = extras.getInt("crashCount", 0),
+                    cause = extras.getString("cause", "") ?: "",
+                    moduleVersion = extras.getInt("moduleVersion", BuildConfig.VERSION_CODE),
+                    hostVersion = extras.getLong("hostVersion", 0L),
+                    fingerprint = extras.getString("fingerprint", "") ?: "",
+                )
+                main.post(Runnable { BridgeState.publish() })
+                return Bundle.EMPTY
+            }
+            if (own) throw SecurityException("Only SystemUI can control routes")
             if ("register" == method && extras != null) {
                 RootConnector.register(extras.getBinder("bridge"))
                 return Bundle.EMPTY

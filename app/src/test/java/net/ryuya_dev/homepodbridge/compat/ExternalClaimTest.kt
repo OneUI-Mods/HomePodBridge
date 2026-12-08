@@ -4,6 +4,7 @@ import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -32,13 +33,25 @@ class ExternalClaimTest {
     }
 
     @Test
-    fun lostClaimIsTerminalAcrossStoreInstances() = temporary { directory ->
-        assertNotNull(GenerationStore(directory).beginExternal("v1").token)
-        val reopened = GenerationStore(directory).beginExternal("v1")
-        assertNull(reopened.token)
-        assertEquals("interrupted", reopened.result.state)
-        assertTrue(reopened.result.bindings.isEmpty())
-        assertNotNull(GenerationStore(directory).beginExternal("v2").token)
+    fun activeLeaseBlocksConcurrentClaimAndExpiredLeaseRetriesUpToLimit() = temporary { directory ->
+        val clock = AtomicLong(10_000L)
+        val store = GenerationStore(directory, claimTimeoutMs = 60_000L, clock = clock::get)
+        // リース期間内は別インスタンスから二重発行されない。
+        assertNotNull(store.beginExternal("v1").token)
+        val duringLease = GenerationStore(directory, claimTimeoutMs = 60_000L, clock = clock::get).beginExternal("v1")
+        assertNull(duringLease.token)
+        assertEquals("interrupted", duringLease.result.state)
+
+        // リース期限切れ後は上限 3 回まで再試行できる。
+        clock.addAndGet(61_000L)
+        assertNotNull(store.beginExternal("v1").token)
+        clock.addAndGet(61_000L)
+        assertNotNull(store.beginExternal("v1").token)
+        // 3 回中断すると以降は抑止される。
+        clock.addAndGet(61_000L)
+        assertNull(store.beginExternal("v1").token)
+        // 世代更新で新規クレーム発行可能。
+        assertNotNull(store.beginExternal("v2").token)
     }
 
     @Test
@@ -65,13 +78,18 @@ class ExternalClaimTest {
     }
 
     @Test
-    fun nativeFailureAndCorruptionNeverIssueAnotherClaim() = temporary { directory ->
+    fun nativeFailureReleasesClaimWhileCorruptionNeverIssuesAnotherClaim() = temporary { directory ->
         val store = GenerationStore(directory)
         val token = store.beginExternal("native").token!!
         assertTrue(
             store.finishExternal("native", token, GenerationStore.Result("native-unavailable"))
         )
-        assertNull(store.beginExternal("native").token)
+        // native-unavailable は永久固定せず再クレーム可能。
+        val retried = store.beginExternal("native").token
+        assertNotNull(retried)
+        assertTrue(store.releaseExternal("native", retried!!))
+        assertNotNull(store.beginExternal("native").token)
+
         val broken = store.beginExternal("broken").token!!
         File(directory, GenerationStore.digest("broken") + ".bin").writeText("invalid")
         assertEquals("corrupt", store.beginExternal("broken").result.state)

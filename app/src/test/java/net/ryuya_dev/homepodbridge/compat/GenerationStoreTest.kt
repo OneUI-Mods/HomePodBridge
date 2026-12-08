@@ -47,30 +47,58 @@ class GenerationStoreTest {
     }
 
     @Test
-    fun failedAndNativeUnavailableResultsAreTerminal() = temporary { dir ->
+    fun failedIsTerminalWhileNativeUnavailableRecovers() = temporary { dir ->
         val store = GenerationStore(dir)
         assertEquals(
             "failed",
             store.readOrExplore("failure") { throw IllegalStateException() }.state,
         )
         assertEquals("failed", store.readOrExplore("failure") { error("must not retry") }.state)
+        // 一時的な LinkageError は永久固定せず、次回探索で回復可能とする。
         assertEquals(
             "native-unavailable",
             store.readOrExplore("native") { throw UnsatisfiedLinkError() }.state,
         )
+        assertNull(store.readExisting("native"))
         assertEquals(
-            "native-unavailable",
-            store.readOrExplore("native") { error("must not retry") }.state,
+            "ready",
+            store.readOrExplore("native") { mapOf("C:a" to "a") }.state,
         )
     }
 
     @Test
-    fun interruptionClaimPreventsCrashLoop() = temporary { dir ->
+    fun interruptionRetriesUpToLimitThenStops() = temporary { dir ->
         val store = GenerationStore(dir)
-        try {
-            store.readOrExplore("v1") { throw AssertionError("simulated abrupt termination") }
-        } catch (_: AssertionError) {}
+        repeat(GenerationStore.MAX_RETRY_ATTEMPTS) {
+            try {
+                store.readOrExplore("v1") { throw AssertionError("simulated abrupt termination") }
+            } catch (_: AssertionError) {}
+        }
         assertEquals("interrupted", store.readOrExplore("v1") { error("must not retry") }.state)
+        assertEquals("interrupted", store.readExisting("v1")?.state)
+
+        // 3 回未満の中断なら再試行で正常回復できる。
+        val recovered = GenerationStore(dir)
+        try {
+            recovered.readOrExplore("v2") { throw AssertionError("first interruption") }
+        } catch (_: AssertionError) {}
+        assertNull(recovered.readExisting("v2"))
+        assertEquals("ready", recovered.readOrExplore("v2") { mapOf("k" to "v") }.state)
+    }
+
+    @Test
+    fun pruneExceptAndClearRemoveStaleGenerations() = temporary { dir ->
+        val store = GenerationStore(dir)
+        store.readOrExplore("old-1") { mapOf("a" to "1") }
+        store.readOrExplore("old-2") { mapOf("a" to "2") }
+        store.readOrExplore("current") { mapOf("a" to "3") }
+        store.pruneExcept(setOf(GenerationStore.digest("current")))
+        assertNull(store.readExisting("old-1"))
+        assertNull(store.readExisting("old-2"))
+        assertEquals("ready", store.readExisting("current")?.state)
+
+        store.clear()
+        assertNull(store.readExisting("current"))
     }
 
     @Test

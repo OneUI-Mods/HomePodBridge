@@ -48,7 +48,31 @@ internal object DexKitConfig {
                     "com.samsung.systemui.splugins.volume.VolumePanelState",
                 )
         )
+    const val MIN_SUPPORTED_SDK = 35
     val KNOWN_VERSIONS = mapOf("com.android.systemui" to setOf(36L, 37L))
     val PROFILE_PACKAGES =
         mapOf(36 to setOf("com.android.systemui"), 37 to setOf("com.android.systemui"))
+
+    /**
+     * 実行中の API レベルに対応する探索プロファイルの SDK 番号を返す。
+     *
+     * API 35 や API 38+ のように固定マップに完全一致しない SDK でも検証をスキップせず、
+     * `MIN_SUPPORTED_SDK` 以上であれば最寄りのプロファイル（35 → 36、38+ → 37）を選択して
+     * 実クラス存在ベースの意味的検証を実施する。
+     */
+    fun resolveProfileSdk(pkg: String, sdkInt: Int): Int? {
+        if (sdkInt < MIN_SUPPORTED_SDK) return null
+        val available =
+            PROFILE_PACKAGES.entries
+                .filter { (_, packages) -> pkg in packages }
+                .map { it.key }
+        if (available.isEmpty()) return null
+        if (sdkInt in available) return sdkInt
+        return available.minWithOrNull(
+            compareBy<Int> { kotlin.math.abs(it - sdkInt) }.thenByDescending { it },
+        )
+    }
+
+    /** 指定パッケージに対して対象 SDK で探索すべきプロファイルが存在するか判定する。 */
+    fun hasTargetProfile(pkg: String, sdkInt: Int): Boolean = resolveProfileSdk(pkg, sdkInt) != null
 }
