@@ -10,12 +10,15 @@ import android.net.wifi.WifiManager.WifiLock
 import android.os.PowerManager
 import android.util.Log
 import java.io.IOException
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.jvm.JvmOverloads
 import kotlin.jvm.JvmStatic
 
-/* セッション単位の Wi-Fi 低遅延リース。非 root は WifiLock、root 環境では画面オフ・背面再生中も強制低遅延モードを維持する。 */
+/* セッション単位の Wi-Fi 低遅延リース。非 root は WifiLock、root 環境では画面オフ・背面再生中も強制低遅延モードを維持し、スリープ＋無音時のみ省電力へ一時解放する。 */
 class NetworkLease
 @JvmOverloads
 constructor(
@@ -25,7 +28,10 @@ constructor(
 ) : AutoCloseable {
     private var lock: WifiLock? = null
     private var unavailable: Int = 0
-    private val forcedSystemLease = AtomicBoolean(false)
+    private var rootLowLatencyAllowed: Boolean = false
+    private val closed = AtomicBoolean(false)
+    private val forcedActive = AtomicBoolean(false)
+    private val suspendedForIdle = AtomicBoolean(false)
 
     init {
         initialize(context, requested, allowRootForceLowLatency)
@@ -66,13 +72,43 @@ constructor(
         // 背面再生・画面オフ中も Wi-Fi 省電力スリープ／オフチャネルスキャンを抑止する。
         if (allowRootForceLowLatency && unavailable != 3) {
             if (acquireSystemLowLatency()) {
-                forcedSystemLease.set(true)
+                rootLowLatencyAllowed = true
+                forcedActive.set(true)
             }
         }
     }
 
+    /**
+     * スリープ＋連続無音時に Wi-Fi 強制低遅延モードを一時解除（true）し、
+     * 画面点灯または有音 PCM 再開時に再接続なしで即座に復帰（false）させる。
+     */
+    fun setLowLatencySuspended(suspended: Boolean) {
+        if (!rootLowLatencyAllowed || closed.get()) return
+        if (suspendedForIdle.getAndSet(suspended) == suspended) return
+        wifiControlExecutor.execute {
+            if (closed.get()) return@execute
+            val wantActive = !suspendedForIdle.get()
+            if (wantActive) {
+                if (forcedActive.compareAndSet(false, true)) {
+                    if (!acquireSystemLowLatency()) {
+                        forcedActive.set(false)
+                    }
+                }
+            } else {
+                if (forcedActive.compareAndSet(true, false)) {
+                    releaseSystemLowLatency()
+                }
+            }
+        }
+    }
+
+    fun isLowLatencySuspended(): Boolean = suspendedForIdle.get()
+
     fun status(context: Context): Int {
-        if (forcedSystemLease.get() && NetworkLease.onWifi(context)) return 6
+        if (rootLowLatencyAllowed && NetworkLease.onWifi(context)) {
+            if (suspendedForIdle.get() && !forcedActive.get()) return 7
+            if (forcedActive.get()) return 6
+        }
         if (lock == null || !lock!!.isHeld()) return unavailable
         val process = RunningAppProcessInfo()
         ActivityManager.getMyMemoryState(process)
@@ -86,6 +122,7 @@ constructor(
     }
 
     override fun close() {
+        closed.set(true)
         val current: WifiLock? = lock
         lock = null
         if (current != null && current.isHeld()) {
@@ -93,14 +130,28 @@ constructor(
                 current.release()
             } catch (ignored: RuntimeException) {}
         }
-        if (forcedSystemLease.compareAndSet(true, false)) {
-            releaseSystemLowLatency()
+        if (rootLowLatencyAllowed || forcedActive.get()) {
+            val future =
+                wifiControlExecutor.submit {
+                    if (forcedActive.compareAndSet(true, false)) {
+                        releaseSystemLowLatency()
+                    }
+                }
+            try {
+                future.get(ROOT_CMD_TIMEOUT_MS + 500L, TimeUnit.MILLISECONDS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            } catch (_: ExecutionException) {
+            } catch (_: TimeoutException) {
+            }
         }
     }
 
     companion object {
         private const val TAG = "HomePodBridge"
         private const val ROOT_CMD_TIMEOUT_MS = 1500L
+        private val wifiControlExecutor: ExecutorService =
+            BackgroundExecutors.serial("HomePodWifiLease")
         private val forceLock = Any()
         private var forcedActiveCount: Int = 0
 

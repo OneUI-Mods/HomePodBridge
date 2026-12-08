@@ -6,8 +6,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
@@ -38,7 +40,9 @@ import java.nio.charset.StandardCharsets
 import java.util.UUID
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.function.Consumer
 import java.util.function.LongSupplier
 import kotlin.concurrent.Volatile
@@ -275,6 +279,7 @@ class CaptureService : Service() {
         var networkBound: Boolean = false
         var localRoute: LocalRoute? = null
         var networkLease: NetworkLease? = null
+        var idleWifiMonitor: IdleWifiMonitor? = null
         var devicePath: OwnedAudioPath? = null
         var nowPlaying: NowPlayingPublisher? = null
         var started: Boolean = false
@@ -292,11 +297,11 @@ class CaptureService : Service() {
             if (dedicatedHal) BridgeState.CaptureBackend.CHECKING
             else BridgeState.CaptureBackend.STANDARD,
         )
-        val wake =
+        val powerManager =
             checkNotNull(getSystemService<PowerManager?>(PowerManager::class.java)) {
-                    "PowerManager unavailable"
-                }
-                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "HomePodBridge:stream")
+                "PowerManager unavailable"
+            }
+        val wake = powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "HomePodBridge:stream")
         wake.setReferenceCounted(false)
         var failure = R.string.connection_failed
         try {
@@ -334,6 +339,9 @@ class CaptureService : Service() {
             val effectiveNetworkPriority = networkSettings!!.priority || settings!!.isLowLatencyTarget()
             val allowRootWifiLowLatency = effectiveNetworkPriority && (dedicatedHal || RootConnector.available())
             networkLease = NetworkLease(this, effectiveNetworkPriority, allowRootWifiLowLatency)
+            if (allowRootWifiLowLatency) {
+                idleWifiMonitor = IdleWifiMonitor(this, main, powerManager, networkLease)
+            }
             connection.mark(ConnectionTiming.Stage.NETWORK)
             var rootInput: PcmPipe? = null
             if (dedicatedHal) {
@@ -610,8 +618,12 @@ class CaptureService : Service() {
                 if (read > 0 && state == 2) {
                     if (read % 4 != 0) throw IOException("Truncated stereo frame")
                     capturedFrames += (read / 4).toLong()
-                    // 64ビット単位で無音判定を行い、高頻度ブロック処理のCPU負荷を削減する
-                    if (hasNonZeroPcm(pcm, read)) signalBlocks++
+                    // 64ビット単位で無音判定を行い、高頻度ブロック処理のCPU負荷を削減する。
+                    // 音楽アプリに限らずゲーム・動画・通知などあらゆるPCM有音を検出し、スリープ省電力中なら即復帰する。
+                    if (hasNonZeroPcm(pcm, read)) {
+                        signalBlocks++
+                        idleWifiMonitor?.onAudioActivity(now)
+                    }
                     val acoustic: AcousticProbe? =
                         if (zeroProbe) AcousticProbe.forLifetime(connectionLifetime) else null
                     if (zeroProbe) {
@@ -722,6 +734,7 @@ class CaptureService : Service() {
                     },
                 )
             } finally {
+                if (idleWifiMonitor != null) idleWifiMonitor.close()
                 if (networkLease != null) networkLease.close()
                 if (wake.isHeld()) wake.release()
             }
@@ -993,6 +1006,105 @@ class CaptureService : Service() {
                 offset += 2
             }
             return false
+        }
+    }
+
+    /**
+     * 画面オン／オフと実 PCM 有音状態を監視し、スリープかつ 15 秒連続無音時のみ
+     * Wi-Fi 強制低遅延モードを一時解除（電池優先）する。画面点灯またはゲーム・音楽等の
+     * あらゆる有音 PCM 検出で、再接続せずに即座に低遅延へ復帰させる。
+     */
+    private class IdleWifiMonitor(
+        private val context: Context,
+        private val main: Handler,
+        private val powerManager: PowerManager,
+        private val lease: NetworkLease,
+    ) : AutoCloseable {
+        private val policy = IdleWifiPolicy()
+        private val lastAudioMs = AtomicLong(SystemClock.elapsedRealtime())
+        private val suspended = AtomicBoolean(false)
+        private val closed = AtomicBoolean(false)
+        private val checkRunnable = Runnable { evaluateOnMain() }
+        private val screenReceiver =
+            object : BroadcastReceiver() {
+                override fun onReceive(ctx: Context?, intent: Intent?) {
+                    if (closed.get()) return
+                    val action = intent?.action ?: return
+                    val now = SystemClock.elapsedRealtime()
+                    if (action == Intent.ACTION_SCREEN_ON) {
+                        main.removeCallbacks(checkRunnable)
+                        policy.onScreenStateChanged(true, now)
+                        suspended.set(false)
+                        lease.setLowLatencySuspended(false)
+                    } else if (action == Intent.ACTION_SCREEN_OFF) {
+                        val audioAt = lastAudioMs.get()
+                        if (audioAt > 0L) policy.onAudioDetected(audioAt)
+                        policy.onScreenStateChanged(false, now)
+                        scheduleEvaluationOnMain(now)
+                    }
+                }
+            }
+
+        init {
+            val filter =
+                IntentFilter().apply {
+                    addAction(Intent.ACTION_SCREEN_ON)
+                    addAction(Intent.ACTION_SCREEN_OFF)
+                }
+            context.registerReceiver(screenReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            main.post {
+                if (closed.get()) return@post
+                val now = SystemClock.elapsedRealtime()
+                val screenOn = powerManager.isInteractive
+                policy.onScreenStateChanged(screenOn, now)
+                if (!screenOn) scheduleEvaluationOnMain(now)
+            }
+        }
+
+        /** 音声取り込みスレッドから有音 PCM 検出時に呼ばれる（通常再生中はロック・確保ゼロ）。 */
+        fun onAudioActivity(nowMs: Long) {
+            lastAudioMs.lazySet(nowMs)
+            if (suspended.get() && suspended.compareAndSet(true, false)) {
+                lease.setLowLatencySuspended(false)
+                main.post {
+                    if (closed.get()) return@post
+                    policy.onAudioDetected(nowMs)
+                    if (!powerManager.isInteractive) scheduleEvaluationOnMain(nowMs)
+                }
+            }
+        }
+
+        private fun evaluateOnMain() {
+            if (closed.get()) return
+            val now = SystemClock.elapsedRealtime()
+            val audioAt = lastAudioMs.get()
+            if (audioAt > 0L) policy.onAudioDetected(audioAt)
+            scheduleEvaluationOnMain(now)
+        }
+
+        private fun scheduleEvaluationOnMain(nowMs: Long) {
+            main.removeCallbacks(checkRunnable)
+            val nextDelay = policy.evaluate(powerManager.isInteractive, nowMs)
+            if (policy.isSuspended()) {
+                suspended.set(true)
+                lease.setLowLatencySuspended(true)
+            } else {
+                suspended.set(false)
+                lease.setLowLatencySuspended(false)
+                if (nextDelay > 0L) {
+                    main.postDelayed(checkRunnable, nextDelay)
+                }
+            }
+        }
+
+        override fun close() {
+            if (!closed.compareAndSet(false, true)) return
+            main.removeCallbacks(checkRunnable)
+            try {
+                context.unregisterReceiver(screenReceiver)
+            } catch (_: IllegalArgumentException) {
+                // 既に解除済みなら無視
+            }
         }
     }
 }
