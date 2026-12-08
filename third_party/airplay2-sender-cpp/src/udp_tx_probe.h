@@ -16,25 +16,33 @@ class UdpTxProbe {
 public:
     bool active=false;
     TxTiming timing;
-    void open(int fd) {
+    void open(int fd,uint32_t sampleEvery=16) {
         reset();
+        sampleEvery_=sampleEvery>0?sampleEvery:16u;
         int flags=SOF_TIMESTAMPING_SOFTWARE|SOF_TIMESTAMPING_OPT_TSONLY|SOF_TIMESTAMPING_OPT_ID;
         active=setsockopt(fd,SOL_SOCKET,SO_TIMESTAMPING,&flags,sizeof(flags))==0;
     }
+    uint32_t sampleInterval() const { return sampleEvery_; }
     void reset() {active=false;nextId_=packetCounter_=0;timing.reset();}
-    ssize_t send(int fd,const void* data,size_t size,int flags,const sockaddr_in& to) {
+    ssize_t send(int fd,const void* data,size_t size,int flags,const sockaddr_in& to,bool connected=false) {
         if(active && nextId_>=64 && !timing.count()) {
             drain(fd);
             if(!timing.count())invalidate(fd); // Socket option accepted, but no usable driver pairs.
         }
-        if(!active || packetCounter_++%16!=0) {
-            const auto n=sendto(fd,data,size,flags,reinterpret_cast<const sockaddr*>(&to),sizeof(to));
+        if(!active || packetCounter_++%sampleEvery_!=0) {
+            const auto n=connected
+                ? ::send(fd,data,size,flags)
+                : sendto(fd,data,size,flags,reinterpret_cast<const sockaddr*>(&to),sizeof(to));
             if(n<0)invalidate(fd);
             return n;
         }
         iovec iov{const_cast<void*>(data),size};
         alignas(cmsghdr) unsigned char control[CMSG_SPACE(sizeof(int))]{};
-        msghdr msg{};msg.msg_name=const_cast<sockaddr_in*>(&to);msg.msg_namelen=sizeof(to);
+        msghdr msg{};
+        if(!connected) {
+            msg.msg_name=const_cast<sockaddr_in*>(&to);
+            msg.msg_namelen=sizeof(to);
+        }
         msg.msg_iov=&iov;msg.msg_iovlen=1;msg.msg_control=control;msg.msg_controllen=sizeof(control);
         auto* c=CMSG_FIRSTHDR(&msg);c->cmsg_level=SOL_SOCKET;c->cmsg_type=SO_TIMESTAMPING;c->cmsg_len=CMSG_LEN(sizeof(int));
         int requested=SOF_TIMESTAMPING_TX_SCHED|SOF_TIMESTAMPING_TX_SOFTWARE;
@@ -46,7 +54,9 @@ public:
             const int error=errno;invalidate(fd);
             // Ancillary feature failure must never lose an audio datagram.
             if(error==EINVAL || error==ENOPROTOOPT || error==EOPNOTSUPP)
-                n=sendto(fd,data,size,flags,reinterpret_cast<const sockaddr*>(&to),sizeof(to));
+                n=connected
+                    ? ::send(fd,data,size,flags)
+                    : sendto(fd,data,size,flags,reinterpret_cast<const sockaddr*>(&to),sizeof(to));
             else errno=error;
         }
         return n;
@@ -79,6 +89,7 @@ public:
 private:
     uint32_t nextId_=0;
     uint32_t packetCounter_=0; // Kernel OPT_ID advances for TX_RECORD requests, not unmeasured sends.
+    uint32_t sampleEvery_=16;
     static int64_t clockNs(clockid_t clock) {
         timespec t{};return clock_gettime(clock,&t)==0?int64_t(t.tv_sec)*1000000000LL+t.tv_nsec:0;
     }

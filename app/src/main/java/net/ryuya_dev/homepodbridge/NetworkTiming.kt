@@ -24,6 +24,7 @@ data class NetworkTiming(val values: LongArray?, val wifiRequest: Int) {
 
     fun wifiResource(): Int {
         if (value(9) == 0L) return R.string.network_wifi_off
+        if (wifiRequest === 6) return R.string.network_wifi_forced
         if (wifiRequest === 2) return R.string.network_wifi_eligible
         if (wifiRequest === 1) return R.string.network_wifi_waiting
         if (wifiRequest === 3) return R.string.network_wifi_not_wifi

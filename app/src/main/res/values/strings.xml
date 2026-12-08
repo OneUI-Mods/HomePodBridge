@@ -5,7 +5,7 @@
     <string name="network_priority">Request audio network priority</string>
     <string name="network_details">Details</string>
     <string name="network_unknown">Not measured</string>
-    <string name="network_priority_description">Requests priority for this connection’s audio packets and a Wi-Fi low-latency lock. Router/driver support varies. The Wi-Fi request can take effect only with the screen on and this app in the foreground; other apps may not benefit from it. Held/requested does not prove radio activation. Capture, compression and receiver timing stay as selected. Changes reconnect at 0% volume.</string>
+    <string name="network_priority_description">Applies WMM priority marking (DSCP EF / AC_VO) to audio and control sockets along with Wi-Fi low-latency mode. Automatically enabled in Low latency and Ultra-low latency profiles. On non-root devices, Android limits WifiLock to foreground/screen-on; on rooted devices, system Wi-Fi low-latency mode is held during streaming even in background or screen-off. Changes reconnect at 0% volume.</string>
     <string name="network_priority_accepted">Priority marking accepted by the phone; router support varies</string>
     <string name="network_priority_unavailable">Priority requested; marking not fully accepted</string>
     <string name="network_wifi_off">Wi-Fi low-latency lock: not requested</string>
@@ -14,6 +14,7 @@
     <string name="network_wifi_denied">Wi-Fi low-latency request denied by the system</string>
     <string name="network_wifi_waiting">Wi-Fi request held; Wi-Fi/foreground/screen conditions not met</string>
     <string name="network_wifi_eligible">Wi-Fi request held; Wi-Fi/foreground/screen conditions met (radio activation unverified)</string>
+    <string name="network_wifi_forced">System Wi-Fi low-latency mode forced (root, active in background/screen-off)</string>
     <string name="diagnostics_network_tx">Local UDP transmission\nApp call → driver, median / p95: %1$s / %2$s\nKernel scheduler → driver, p95: %3$s\nKernel output queue (bytes): %4$s\nUDP send failures / calls: %5$d / %6$d\nTimestamp samples: %7$d\nReceiver resend requests / handed off / unavailable: %10$d / %11$d / %12$d\n%8$s\n%9$s\nDriver software timestamps exclude radio airtime and HomePod arrival. RTT and queue bytes are not one-way audio latency.</string>
     <string name="receiver_request_rejected">HomePod rejected the audio connection request (response %1$d). Check the audio settings and receiver access permissions.</string>
     <string name="receiver_request_compatibility">HomePod rejected the requested settings (response %1$d). Connected using compatibility settings; the requested waiting range was not applied.</string>
@@ -165,7 +166,11 @@
     <string name="profile_choose">Choose playback profile</string>
     <string name="profile_balanced">Standard</string>
     <string name="profile_manual">Fully manual</string>
-    <string name="profiles_description">Choose one profile. Low latency uses the dedicated path with 88-frame packets and 50 ms target; Ultra-low latency pushes every knob to the limit (44-frame 1 ms native PCM, 0 ms min wait, 44 ms target, 1.09 ms mixer, Wi-Fi priority). High quality prioritizes stability; Fully manual exposes all numeric overrides.</string>
+    <string name="profiles_description">Choose one profile. Low latency uses the dedicated path with 88-frame packets and 50 ms target; Ultra-low latency pairs 88-frame (2 ms) native PCM, Ambient LLVAD, 0 ms min wait, 1.09 ms mixer, and Wi-Fi priority with a single adjustable latency slider and input box. High quality prioritizes stability; Fully manual exposes all numeric overrides.</string>
+    <string name="ultra_latency_title">Ultra-low latency target (ms)</string>
+    <string name="ultra_latency_hint">Target latency (10–2000)</string>
+    <string name="ultra_latency_help">Adjust with the slider (40–200 ms) or numeric box (10–2000 ms). Values below your receiver\'s floor (around 55 ms) produce silence; smaller values are more prone to dropouts.</string>
+    <string name="ultra_latency_invalid">Enter 10–2000 ms.</string>
     <string name="transfer_format_choose">Choose transfer format</string>
     <string name="transfer_format_description">Low-latency native PCM (ct=1) bypasses HomePod\'s ALAC decoder and falls back to ALAC on unsupported receivers. Standard ALAC uses the classic uncompressed AirPlay 2 path; Lossless ALAC compresses bandwidth. Changes reconnect at 0% volume.</string>
     <string name="manual_settings">Manual settings</string>
@@ -177,6 +182,9 @@
     <string name="manual_encoding_pcm">Low-latency native PCM</string>
     <string name="manual_encoding_alac_uncompressed">Standard ALAC (uncompressed)</string>
     <string name="manual_encoding_alac">Lossless ALAC (compressed)</string>
+    <string name="manual_session_mode">HomePod session: %1$s</string>
+    <string name="manual_session_media">Standard Media (1024-frame VAD)</string>
+    <string name="manual_session_ambient_llvad">Ambient LLVAD (256-frame VAD)</string>
     <string name="manual_send_buffer">Before-send buffer (ms)</string>
     <string name="manual_capture_block">Standard capture read unit (ms)</string>
     <string name="manual_period">Phone mixer period (ms)</string>

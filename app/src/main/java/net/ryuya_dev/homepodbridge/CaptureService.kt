@@ -330,9 +330,10 @@ class CaptureService : Service() {
                 }
             }
             if (!networkBound) localRoute = LocalRoute.acquire(receiver.host!!)
-            // 超低遅延モードではWi-Fi低遅延ロックとUDP優先送信も自動で最大化する
-            val effectiveNetworkPriority = networkSettings!!.priority || settings!!.ultraLowLatency
-            networkLease = NetworkLease(this, effectiveNetworkPriority)
+            // 低遅延・超低遅延（または低遅延マニュアル）時は Wi-Fi 低遅延ロックと WMM 優先送信を自動有効化する
+            val effectiveNetworkPriority = networkSettings!!.priority || settings!!.isLowLatencyTarget()
+            val allowRootWifiLowLatency = effectiveNetworkPriority && (dedicatedHal || RootConnector.available())
+            networkLease = NetworkLease(this, effectiveNetworkPriority, allowRootWifiLowLatency)
             connection.mark(ConnectionTiming.Stage.NETWORK)
             var rootInput: PcmPipe? = null
             if (dedicatedHal) {
@@ -678,6 +679,8 @@ class CaptureService : Service() {
                                     settings.compressedAudio +
                                     " nativePcm=" +
                                     settings.effectiveNativePcm() +
+                                    " ambientLlvad=" +
+                                    settings.effectiveAmbientLowLatency() +
                                     " adaptiveBuffer=" +
                                     settings!!.effectiveAdaptiveBuffer() +
                                     "\n"))
@@ -746,8 +749,9 @@ class CaptureService : Service() {
             settings.packetFramesForBackend(dedicatedHal),
             settings.compressedAudio,
             settings.effectiveNativePcm(),
+            settings.effectiveAmbientLowLatency(),
             settings.effectiveAdaptiveBuffer(),
-            networkSettings.priority || settings.ultraLowLatency,
+            networkSettings.priority || settings.isLowLatencyTarget(),
             true,
         )
     }
@@ -954,7 +958,7 @@ class CaptureService : Service() {
         if (path != null) writer.println(path.report)
         val pipeline = BridgeState.pipeline
         if (pipeline != null) {
-            writer.println("captureTiming=" + pipeline.capture!!.contentToString())
+            writer.println("captureTiming=" + pipeline.capture?.contentToString())
             writer.println("pipeTransitMicros=" + pipeline.pipeMicros)
         }
     }

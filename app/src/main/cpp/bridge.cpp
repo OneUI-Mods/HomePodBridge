@@ -46,6 +46,7 @@ struct Engine {
     struct StatisticsSnapshot {
         bool valid = false;
         bool rawPcm = false;
+        bool nonMediaLowLatency = false;
         uint32_t packetFrames = 0;
         size_t queueFrames = 0;
         jint timing[8] = {0, 0, -1, 0, 0, 0, -1, 0};
@@ -75,6 +76,7 @@ std::string formatStatistics(const Engine::StatisticsSnapshot& s) {
     out.reserve(1024);
     out += "packetFrames=" + std::to_string(s.packetFrames)
         + " rawPcm=" + std::to_string(s.rawPcm ? 1 : 0)
+        + " llvad=" + std::to_string(s.nonMediaLowLatency ? 1 : 0)
         + " queueFrames=" + std::to_string(s.queueFrames)
         + " requestedLatencyMs=" + std::to_string(s.timing[0])
         + " targetLatencyMs=" + std::to_string(s.timing[1])
@@ -144,7 +146,7 @@ void closeEngine() {
 
 extern "C" JNIEXPORT void JNICALL
 Java_net_ryuya_1dev_homepodbridge_NativeSender_start(JNIEnv* env, jclass, jstring host,
-        jint port, jstring name, jstring deviceId, jstring identity, jint volumeLimit, jint bufferMs, jint latencyMs, jboolean independentTiming, jint receiverMinimumMs, jint receiverMaximumMs, jint packetFrames, jboolean compressedAudio, jboolean preferRawPcm, jboolean adaptiveBuffer, jboolean networkPriority, jboolean awaitCapture) {
+        jint port, jstring name, jstring deviceId, jstring identity, jint volumeLimit, jint bufferMs, jint latencyMs, jboolean independentTiming, jint receiverMinimumMs, jint receiverMaximumMs, jint packetFrames, jboolean compressedAudio, jboolean preferRawPcm, jboolean nonMediaLowLatency, jboolean adaptiveBuffer, jboolean networkPriority, jboolean awaitCapture) {
     closeEngine();
     auto engine = std::make_shared<Engine>();
     auto ip = utf(env, host), label = utf(env, name), id = utf(env, deviceId);
@@ -154,7 +156,7 @@ Java_net_ryuya_1dev_homepodbridge_NativeSender_start(JNIEnv* env, jclass, jstrin
         std::lock_guard<std::mutex> lock(engineMutex);
         current = engine;
     }
-    engine->worker = std::thread([engine, ip, label, id, sourceId, port, volumeLimit, bufferMs, latencyMs, independentTiming, receiverMinimumMs, receiverMaximumMs, packetFrames, compressedAudio, preferRawPcm, adaptiveBuffer, networkPriority, awaitCapture] {
+    engine->worker = std::thread([engine, ip, label, id, sourceId, port, volumeLimit, bufferMs, latencyMs, independentTiming, receiverMinimumMs, receiverMaximumMs, packetFrames, compressedAudio, preferRawPcm, nonMediaLowLatency, adaptiveBuffer, networkPriority, awaitCapture] {
         try {
             // 純粋なC++送信スレッドに専用名を付け、タイマースラックを1nsへ短縮する（root時はSCHED_FIFO昇格対象となる）
             prctl(PR_SET_NAME, "HomePod-TxRT", 0, 0, 0);
@@ -193,6 +195,7 @@ Java_net_ryuya_1dev_homepodbridge_NativeSender_start(JNIEnv* env, jclass, jstrin
                 throw std::invalid_argument("Unsupported audio packet size");
             sender.setCompressedAudio(compressedAudio == JNI_TRUE);
             sender.setPreferRawPcm(preferRawPcm == JNI_TRUE);
+            sender.setNonMediaLowLatency(nonMediaLowLatency == JNI_TRUE);
             sender.setVolumePolicy(0, std::max(0, std::min(100, static_cast<int>(volumeLimit))));
             sender.setStreamBeforeRecord(false);
             fxchain::RaopIdentity source;
@@ -270,6 +273,7 @@ Java_net_ryuya_1dev_homepodbridge_NativeSender_start(JNIEnv* env, jclass, jstrin
                     auto& snap = engine->statsSnapshot;
                     snap.valid = true;
                     snap.rawPcm = sender.usingRawPcm();
+                    snap.nonMediaLowLatency = sender.usingNonMediaLowLatency();
                     snap.packetFrames = sender.audioPacketFrames();
                     snap.queueFrames = engine->ring.availableRead() / 2;
                     std::copy(std::begin(engine->timing), std::end(engine->timing), snap.timing);

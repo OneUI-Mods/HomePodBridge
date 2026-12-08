@@ -27,6 +27,8 @@ import android.view.View
 import android.view.View.OnApplyWindowInsetsListener
 import android.view.WindowInsets
 import android.view.WindowInsets.Type
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -48,6 +50,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.slider.LabelFormatter
 import com.google.android.material.slider.Slider
 import com.google.android.material.slider.Slider.OnChangeListener
+import com.google.android.material.slider.Slider.OnSliderTouchListener
 import com.google.android.material.tabs.TabLayout
 import com.google.android.material.tabs.TabLayout.OnTabSelectedListener
 import com.google.android.material.tabs.TabLayout.Tab
@@ -97,6 +100,12 @@ class MainActivity : AppCompatActivity(), BridgeState.Observer {
     private var tabs: TabLayout? = null
     private var profileButton: Button? = null
     private var transferFormatButton: Button? = null
+    /** 超低遅延モード選択時のみ表示する単一遅延値（数値入力＋スライダー）の調整パネル。 */
+    private var ultraLatencyPanel: LinearLayout? = null
+    private var ultraLatencyField: TextInputLayout? = null
+    private var ultraLatencyInput: TextInputEditText? = null
+    private var ultraLatencySlider: Slider? = null
+    private var draggingUltraLatency: Boolean = false
     private val sharingHandler: Handler = Handler(Looper.getMainLooper())
     private var sharingAttempt: Long = 0
     private var awaitingSystemBridge: Boolean = false
@@ -388,6 +397,85 @@ class MainActivity : AppCompatActivity(), BridgeState.Observer {
                 android.view.View.OnClickListener { view: View? -> chooseProfile() },
             )
         latencyControls.addView(profileButton)
+        // 超低遅延モード選択時にだけ表示する単一数値入力枠＋調整スライダー
+        val ultraPanel = LinearLayout(this)
+        ultraPanel.setOrientation(LinearLayout.VERTICAL)
+        ultraPanel.setPadding(0, dp(8), 0, dp(4))
+        ultraPanel.addView(label(getString(R.string.ultra_latency_title), 16))
+        val ultraRow = LinearLayout(this)
+        ultraRow.setOrientation(LinearLayout.HORIZONTAL)
+        ultraRow.setGravity(Gravity.CENTER_VERTICAL)
+        val ultraField = TextInputLayout(this)
+        ultraField.setBoxBackgroundMode(TextInputLayout.BOX_BACKGROUND_OUTLINE)
+        ultraField.setHint(getString(R.string.ultra_latency_hint))
+        ultraField.setSuffixText("ms")
+        val ultraInput = TextInputEditText(ultraField.getContext())
+        ultraInput.setInputType(InputType.TYPE_CLASS_NUMBER)
+        ultraInput.setFilters(arrayOf<InputFilter>(LengthFilter(4)))
+        ultraInput.setSingleLine(true)
+        ultraInput.setImeOptions(EditorInfo.IME_ACTION_DONE)
+        ultraInput.setOnEditorActionListener { _, actionId, _ ->
+            if (
+                actionId == EditorInfo.IME_ACTION_DONE ||
+                    actionId == EditorInfo.IME_ACTION_GO ||
+                    actionId == EditorInfo.IME_ACTION_SEND
+            ) {
+                commitUltraLatencyInput()
+                true
+            } else {
+                false
+            }
+        }
+        ultraField.addView(ultraInput, LayoutParams(-1, -2))
+        val ultraFieldLayout = LayoutParams(0, -2, 1f)
+        ultraFieldLayout.setMarginEnd(dp(10))
+        ultraRow.addView(ultraField, ultraFieldLayout)
+        val ultraApply =
+            button(
+                getString(R.string.apply_settings),
+                android.view.View.OnClickListener { commitUltraLatencyInput() },
+            )
+        ultraApply.setMinWidth(dp(72))
+        ultraApply.setPadding(dp(16), dp(12), dp(16), dp(12))
+        ultraRow.addView(ultraApply, LayoutParams(-2, -2))
+        ultraPanel.addView(ultraRow)
+        val ultraSlider = Slider(this)
+        ultraSlider.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES)
+        ultraSlider.setValueFrom(StreamSettings.ULTRA_SLIDER_MIN_MS.toFloat())
+        ultraSlider.setValueTo(StreamSettings.ULTRA_SLIDER_MAX_MS.toFloat())
+        ultraSlider.setStepSize(1f)
+        ultraSlider.setLabelFormatter(
+            LabelFormatter { value: Float -> getString(R.string.latency_ms, Math.round(value)) },
+        )
+        ultraSlider.addOnChangeListener(
+            OnChangeListener { _, value: Float, fromUser: Boolean ->
+                if (!fromUser) return@OnChangeListener
+                val ms = Math.round(value)
+                ultraField.setError(null)
+                val text = ms.toString()
+                ultraInput.setText(text)
+                ultraInput.setSelection(text.length)
+            },
+        )
+        ultraSlider.addOnSliderTouchListener(
+            object : OnSliderTouchListener {
+                override fun onStartTrackingTouch(slider: Slider) {
+                    draggingUltraLatency = true
+                }
+
+                override fun onStopTrackingTouch(slider: Slider) {
+                    draggingUltraLatency = false
+                    applyUltraLatencyMs(Math.round(slider.getValue()))
+                }
+            },
+        )
+        ultraPanel.addView(ultraSlider)
+        ultraPanel.addView(label(getString(R.string.ultra_latency_help), 14))
+        ultraLatencyPanel = ultraPanel
+        ultraLatencyField = ultraField
+        ultraLatencyInput = ultraInput
+        ultraLatencySlider = ultraSlider
+        latencyControls.addView(ultraPanel)
         profileDetails = label("", 14)
         latencyControls.addView(profileDetails)
         captureBackendStatus = label("", 14)
@@ -563,6 +651,38 @@ class MainActivity : AppCompatActivity(), BridgeState.Observer {
         if (BridgeState.capture != null) BridgeState.capture!!.reconfigure()
     }
 
+    /** 超低遅延モードの単一数値入力枠を検証し、妥当であれば設定へ反映する。 */
+    private fun commitUltraLatencyInput() {
+        val input = ultraLatencyInput ?: return
+        val field = ultraLatencyField ?: return
+        val parsed = input.getText()?.toString()?.trim()?.toIntOrNull()
+        if (
+            parsed == null ||
+                parsed < BufferLimits.TIMING_MIN_MS ||
+                parsed > BufferLimits.TIMING_MAX_MS
+        ) {
+            field.setError(getString(R.string.ultra_latency_invalid))
+            return
+        }
+        field.setError(null)
+        input.clearFocus()
+        getSystemService(InputMethodManager::class.java)
+            ?.hideSoftInputFromWindow(input.getWindowToken(), 0)
+        applyUltraLatencyMs(parsed)
+    }
+
+    /** 超低遅延モードの目標遅延 (ms) を適用し、変化があった場合のみ再接続する。 */
+    private fun applyUltraLatencyMs(ms: Int) {
+        val current = StreamSettings.load(this)
+        if (!current.ultraLowLatency) return
+        val clamped = BufferLimits.clamp(ms, BufferLimits.TIMING_MIN_MS, BufferLimits.TIMING_MAX_MS)
+        if (current.ultraLatencyMs == clamped) {
+            syncSettings()
+            return
+        }
+        applySettings(current.withUltraLatencyMs(clamped))
+    }
+
     private fun syncSettings() {
         val settings = StreamSettings.load(this)
         profileSelection!!.setText(
@@ -589,6 +709,27 @@ class MainActivity : AppCompatActivity(), BridgeState.Observer {
                 ),
             ),
         )
+        val showUltraLatency = settings.ultraLowLatency
+        ultraLatencyPanel?.setVisibility(if (showUltraLatency) View.VISIBLE else View.GONE)
+        if (showUltraLatency && !draggingUltraLatency) {
+            val sliderValue =
+                BufferLimits.clamp(
+                        settings.ultraLatencyMs,
+                        StreamSettings.ULTRA_SLIDER_MIN_MS,
+                        StreamSettings.ULTRA_SLIDER_MAX_MS,
+                    )
+                    .toFloat()
+            if (ultraLatencySlider != null && ultraLatencySlider!!.getValue() != sliderValue) {
+                ultraLatencySlider!!.setValue(sliderValue)
+            }
+            if (ultraLatencyInput != null && !ultraLatencyInput!!.hasFocus()) {
+                val expected = settings.ultraLatencyMs.toString()
+                if (ultraLatencyInput!!.getText()?.toString() != expected) {
+                    ultraLatencyInput!!.setText(expected)
+                }
+                ultraLatencyField?.setError(null)
+            }
+        }
         if (settings!!.effectiveAdaptiveBuffer()) {
             profileDetails!!.setText(
                 getString(

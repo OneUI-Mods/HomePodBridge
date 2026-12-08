@@ -35,6 +35,7 @@ object ManualSettingsDialog {
         ManualSettingsDialog.note(body, R.string.manual_description)
         val backend = intArrayOf(if (saved!!.dedicatedCapture) 1 else 0)
         val codec = intArrayOf(saved!!.transferFormat())
+        val sessionMode = intArrayOf(if (saved!!.effectiveAmbientLowLatency()) 1 else 0)
         val route =
             ManualSettingsDialog.choice(
                 body,
@@ -51,6 +52,15 @@ object ManualSettingsDialog {
                 R.string.manual_encoding_alac,
             ),
             codec,
+        )
+        ManualSettingsDialog.choice(
+            body,
+            R.string.manual_session_mode,
+            intArrayOf(
+                R.string.manual_session_media,
+                R.string.manual_session_ambient_llvad,
+            ),
+            sessionMode,
         )
         val buffer =
             ManualSettingsDialog.field(
@@ -267,6 +277,7 @@ object ManualSettingsDialog {
                                         if (frames == 44) 44 else 88,
                                         false,
                                         codec[0] == 0,
+                                        sessionMode[0] == 1,
                                     )
                                 apply.accept(value)
                                 dialog.dismiss()

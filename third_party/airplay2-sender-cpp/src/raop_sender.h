@@ -183,6 +183,10 @@ public:
     // HomePod等の対応機でネイティブPCM (ct=1, audioFormat=0x800) を優先使用するか（false時は通常ALAC ct=2を使用）
     void setPreferRawPcm(bool enabled) { preferRawPcm_ = enabled; }
     bool preferRawPcm() const { return preferRawPcm_; }
+    // HomePod mini の Ambient セッション (isMedia=false) を要求して LLVAD (256フレーム=5.33ms) を使うか
+    void setNonMediaLowLatency(bool enabled) { nonMediaLowLatency_ = enabled; }
+    bool nonMediaLowLatency() const { return nonMediaLowLatency_; }
+    bool usingNonMediaLowLatency() const;
     uint64_t rawAudioBytes() const { return rawAudioBytes_; }
     uint64_t encodedAudioBytes() const { return encodedAudioBytes_; }
     uint64_t maximumEncodeMicros() const { return maximumEncodeMicros_; }
@@ -391,6 +395,7 @@ private:
     bool         waitingInitialVolume_ = false;
     std::unique_ptr<LosslessAlacEncoder> alacEncoder_;
     bool preferRawPcm_ = true;
+    bool nonMediaLowLatency_ = false;
     uint64_t rawAudioBytes_ = 0, encodedAudioBytes_ = 0, maximumEncodeMicros_ = 0;
 
     // -- RTSP session -------------------------------------------------

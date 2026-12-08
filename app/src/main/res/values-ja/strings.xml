@@ -5,7 +5,7 @@
     <string name="network_priority">音声のネットワーク優先を要求</string>
     <string name="network_details">詳細</string>
     <string name="network_unknown">未計測</string>
-    <string name="network_priority_description">この接続の音声パケットの優先と、Wi-Fiの低遅延動作を要求します。ルーターやドライバによって対応が異なります。Wi-Fiの要求が作用するのは、画面点灯中かつこのアプリが前面にある時だけです。他のアプリを使用中は作用しない場合があります。要求の保持は無線側への適用を保証しません。取り込み・圧縮・受信側の設定を維持します。変更時は音量0%で再接続します。</string>
+    <string name="network_priority_description">この接続の音声・制御パケットへWMM優先指定（DSCP EF / AC_VO）とWi-Fi低遅延モードを適用します。低遅延・超低遅延プロファイルでは自動で有効になります。非root環境では画面点灯中かつ前面表示時のみ作用しますが、root環境では背面再生・画面オフ中もWi-Fi省電力スリープとスキャンを抑止します。取り込み・圧縮・受信側の設定を維持します。変更時は音量0%で再接続します。</string>
     <string name="network_priority_accepted">端末が優先指定を受理（ルーター側の対応は別）</string>
     <string name="network_priority_unavailable">優先要求中（一部の指定が未受理）</string>
     <string name="network_wifi_off">Wi-Fi低遅延ロック：要求なし</string>
@@ -14,6 +14,7 @@
     <string name="network_wifi_denied">システムがWi-Fi低遅延要求を拒否しました</string>
     <string name="network_wifi_waiting">Wi-Fi要求を保持中（Wi-Fi接続・前面・画面点灯の条件待ち）</string>
     <string name="network_wifi_eligible">Wi-Fi要求を保持中（Wi-Fi接続・前面・画面点灯の条件成立／無線側の適用は未確認）</string>
+    <string name="network_wifi_forced">Wi-Fi低遅延モード固定中（root・背面再生／画面オフ中も維持）</string>
     <string name="diagnostics_network_tx">端末内のUDP送信\nアプリ投入→ドライバ 中央値／p95：%1$s／%2$s\nカーネルの送信待ち→ドライバ p95：%3$s\nカーネル送信キュー（バイト）：%4$s\nUDP送信失敗／呼び出し：%5$d／%6$d\nタイムスタンプ標本数：%7$d\n受信機の再送要求／送信投入／再送データなし：%10$d／%11$d／%12$d\n%8$s\n%9$s\nドライバのソフトウェア時刻には、無線の空中時間やHomePod到着までの時間は含みません。往復時間とキュー容量は片道の音声遅延ではありません。</string>
     <string name="receiver_request_rejected">HomePodが音声接続の要求を拒否しました（応答 %1$d）。音声設定と受信機のアクセス許可を確認してください。</string>
     <string name="receiver_request_compatibility">HomePodが要求した設定を拒否しました（応答 %1$d）。互換設定で接続中です。要求した待ち時間範囲は適用されていません。</string>
@@ -165,7 +166,11 @@
     <string name="profile_choose">再生プロファイルを選択</string>
     <string name="profile_balanced">標準</string>
     <string name="profile_manual">完全マニュアル</string>
-    <string name="profiles_description">プロファイルを1つ選びます。低遅延は専用経路＋88フレーム・50 ms、超低遅延は44フレーム(1 ms)・ネイティブPCM・最小待機0 ms・再生目標44 ms・Wi-Fi優先まで全項目を極限まで切り詰めます。高音質は安定性重視、個別指定は完全マニュアルにまとめています。</string>
+    <string name="profiles_description">プロファイルを1つ選びます。低遅延は専用経路＋88フレーム・50 ms、超低遅延は88フレーム(2 ms)・ネイティブPCM・Ambient LLVAD・最小待機0 ms・Wi-Fi優先に加え、目標遅延を数値枠とスライダーで自由に調整できます。高音質は安定性重視、個別指定は完全マニュアルにまとめています。</string>
+    <string name="ultra_latency_title">超低遅延の再生遅延（ms）</string>
+    <string name="ultra_latency_hint">目標遅延（10〜2000）</string>
+    <string name="ultra_latency_help">スライダー（40〜200 ms）または数値枠（10〜2000 ms）で調整できます。環境の下限（目安55 ms前後）未満では無音になり、小さいほど途切れやすくなります。</string>
+    <string name="ultra_latency_invalid">10〜2000 msで入力してください。</string>
     <string name="transfer_format_choose">転送形式を切り替え</string>
     <string name="transfer_format_description">低遅延ネイティブPCM（ct=1）はHomePod側のALACデコーダをバイパスします（非対応機では自動でALACへフォールバック）。通常ALACは標準のAirPlay 2経路、可逆圧縮ALACはデータ量を削減します。変更時は音量0%で再接続します。</string>
     <string name="manual_settings">マニュアル設定</string>
@@ -177,6 +182,9 @@
     <string name="manual_encoding_pcm">低遅延ネイティブPCM</string>
     <string name="manual_encoding_alac_uncompressed">通常ALAC（非圧縮）</string>
     <string name="manual_encoding_alac">可逆圧縮ALAC</string>
+    <string name="manual_session_mode">HomePodセッション：%1$s</string>
+    <string name="manual_session_media">標準メディア（1024フレーム）</string>
+    <string name="manual_session_ambient_llvad">低遅延アンビエント（LLVAD 256フレーム）</string>
     <string name="manual_send_buffer">送信前バッファー（ms）</string>
     <string name="manual_capture_block">標準経路の取り込み単位（ms）</string>
     <string name="manual_period">スマホのミキサー周期（ms）</string>

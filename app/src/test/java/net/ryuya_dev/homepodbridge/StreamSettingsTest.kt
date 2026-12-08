@@ -155,8 +155,8 @@ class StreamSettingsTest {
         assertTrue(ultra.effectiveDedicatedCapture())
         assertTrue(ultra.effectiveShortMixerPeriod())
         assertTrue(ultra.effectiveShortAudioPackets())
-        assertEquals(44, ultra.requestedPacketFrames())
-        assertEquals(44, ultra.packetFramesForBackend(true))
+        assertEquals(88, ultra.requestedPacketFrames())
+        assertEquals(88, ultra.packetFramesForBackend(true))
         assertEquals(352, ultra.packetFramesForBackend(false))
         assertEquals(0, ultra.effectiveBufferMs())
         assertFalse(ultra.effectiveAdaptiveBuffer())
@@ -164,22 +164,44 @@ class StreamSettingsTest {
         assertTrue(ultra.effectiveDeviceBuffer())
         assertEquals(928, ultra.deviceBufferFrames())
         assertEquals(0, ultra.requestedReceiverMinimumMs())
-        assertEquals(44, ultra.requestedReceiverMaximumMs())
-        assertEquals(44, ultra.requestedPresentationMs())
+        assertEquals(StreamSettings.DEFAULT_ULTRA_LATENCY_MS, ultra.ultraLatencyMs())
+        assertEquals(StreamSettings.DEFAULT_ULTRA_LATENCY_MS, ultra.requestedReceiverMaximumMs())
+        assertEquals(StreamSettings.DEFAULT_ULTRA_LATENCY_MS, ultra.requestedPresentationMs())
         assertTrue(ultra.effectiveNativePcm())
+        assertTrue(ultra.effectiveAmbientLowLatency())
         assertFalse(ultra.compressedAudio())
         assertEquals(0, ultra.transferFormat())
         assertEquals(1, ultra.effectivePhoneTiming().periodMs)
         assertEquals(64, ultra.effectivePhoneTiming().reserveFrames)
 
-        // マニュアル化しても超低遅延の数値が引き継がれる
-        val manual = ultra.asManual()
+        // 単一遅延枠・スライダーからの調整値（例: 62ms）が即時反映され、他プロファイル往復後も保持される
+        val tuned = ultra.withUltraLatencyMs(62)
+        assertEquals(4, tuned.profile())
+        assertEquals(62, tuned.ultraLatencyMs())
+        assertEquals(62, tuned.effectiveLatencyMs())
+        assertEquals(0, tuned.requestedReceiverMinimumMs())
+        assertEquals(62, tuned.requestedReceiverMaximumMs())
+        assertEquals(62, tuned.requestedPresentationMs())
+        // 範囲外入力は 10〜2000 ms に丸められる
+        assertEquals(10, tuned.withUltraLatencyMs(0).ultraLatencyMs())
+        assertEquals(2000, tuned.withUltraLatencyMs(9999).ultraLatencyMs())
+        // 通常プロファイルへ戻すと Media セッションへ復帰し、再度超低遅延へ戻すと調整値が復元される
+        val backToLow = tuned.preset(1)
+        assertFalse(backToLow.effectiveAmbientLowLatency())
+        assertEquals(62, backToLow.ultraLatencyMs())
+        val backToUltra = backToLow.preset(4)
+        assertEquals(62, backToUltra.requestedPresentationMs())
+        assertEquals(0, backToUltra.requestedReceiverMinimumMs())
+
+        // マニュアル化しても超低遅延の調整値と Ambient LLVAD 設定が引き継がれる
+        val manual = tuned.asManual()
         assertEquals(3, manual.profile())
         assertFalse(manual.ultraLowLatency())
-        assertEquals(44, manual.requestedPacketFrames())
+        assertEquals(88, manual.requestedPacketFrames())
         assertEquals(0, manual.requestedReceiverMinimumMs())
-        assertEquals(44, manual.requestedPresentationMs())
+        assertEquals(62, manual.requestedPresentationMs())
         assertTrue(manual.effectiveNativePcm())
+        assertTrue(manual.effectiveAmbientLowLatency())
     }
 
     @Test

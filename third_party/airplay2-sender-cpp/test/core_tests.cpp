@@ -2150,18 +2150,36 @@ void testNativeRawPcmAndFallback() {
         Rig r;
         // HomePod mini 実機の /info supportedFormats.audioStream = 0x01440800 (PCM 0x800 を含む)
         r.rx.infoAudioStreamMask = 0x01440800;
-        r.sender->setPresentationLatencyMs(50);
+        r.sender->setPresentationLatencyMs(28);
+        r.sender->setNonMediaLowLatency(true);
         REQUIRE(r.sender->setAudioPacketFrames(88), "88-frame short packets accepted");
         runAp2Handshake(r, FakeReceiver::Mode::Ap2Transient, RaopDeviceInfo::Auth::HapTransient);
         REQUIRE(r.launchedOk && *r.launchedOk, "native PCM AP2 handshake");
         CHECK(r.sender->usingRawPcm(), "sender activates native raw PCM when receiver advertises 0x800");
+        CHECK(r.sender->usingNonMediaLowLatency(), "sender activates non-media Ambient LLVAD path");
         auto plist = airplay::bplist::decode(bytesOf(r.rx.last("SETUP")->body));
         REQUIRE(plist && plist->find("streams"), "stream SETUP descriptor");
+        const auto* nonMediaTop = plist->find("isNonMediaSession");
+        CHECK(nonMediaTop && nonMediaTop->type == airplay::bplist::Value::Type::Bool && nonMediaTop->b,
+              "stream SETUP preserves isNonMediaSession=true at top level");
+        // セッション SETUP 側にも isNonMediaSession=true が送られていることを確認
+        const Request* sessionSetup = nullptr;
+        for (const auto& req : r.rx.requests) {
+            if (req.method == "SETUP") { sessionSetup = &req; break; }
+        }
+        REQUIRE(sessionSetup != nullptr, "session SETUP captured");
+        auto sessPlist = airplay::bplist::decode(bytesOf(sessionSetup->body));
+        const auto* sessNonMedia = sessPlist ? sessPlist->find("isNonMediaSession") : nullptr;
+        CHECK(sessNonMedia && sessNonMedia->type == airplay::bplist::Value::Type::Bool && sessNonMedia->b,
+              "session SETUP sets isNonMediaSession=true to avoid media AVAudioSession hijack");
         const auto& st = plist->find("streams")->arr.front();
         CHECK(st.find("audioFormat")->asInt() == 0x800 && st.find("ct")->asInt() == 1,
               "stream SETUP negotiates native PCM (audioFormat=0x800, ct=1)");
         CHECK(st.find("spf")->asInt() == 88 && st.find("latencyMin")->asInt() == 0,
               "stream SETUP advertises matching spf=88 and latencyMin=0");
+        const auto* isMedia = st.find("isMedia");
+        CHECK(isMedia && isMedia->type == airplay::bplist::Value::Type::Bool && !isMedia->b,
+              "non-media low latency mode sends isMedia=false for HomePod LLVAD");
         r.io.takeUdp();
         std::vector<int16_t> audio(88 * 2);
         for (size_t idx = 0; idx < audio.size(); ++idx)
@@ -2186,6 +2204,8 @@ void testNativeRawPcmAndFallback() {
         REQUIRE(r.launchedOk && *r.launchedOk, "compressed ALAC stays ALAC on PCM-capable receiver");
         CHECK(!r.sender->usingRawPcm(), "compressedAudio=true disables raw PCM");
         auto plist = airplay::bplist::decode(bytesOf(r.rx.last("SETUP")->body));
+        CHECK(plist && !plist->find("isNonMediaSession"),
+              "fallback SETUP drops isNonMediaSession");
         const auto& st = plist->find("streams")->arr.front();
         CHECK(st.find("audioFormat")->asInt() == 0x40000 && st.find("ct")->asInt() == 2,
               "compressed mode negotiates ALAC (0x40000, ct=2)");
@@ -2202,6 +2222,8 @@ void testNativeRawPcmAndFallback() {
         REQUIRE(r.launchedOk && *r.launchedOk, "explicit standard ALAC handshake succeeds");
         CHECK(!r.sender->usingRawPcm(), "preferRawPcm=false disables raw PCM");
         auto plist = airplay::bplist::decode(bytesOf(r.rx.last("SETUP")->body));
+        CHECK(plist && !plist->find("isNonMediaSession"),
+              "fallback SETUP drops isNonMediaSession");
         const auto& st = plist->find("streams")->arr.front();
         CHECK(st.find("audioFormat")->asInt() == 0x40000 && st.find("ct")->asInt() == 2
               && st.find("spf")->asInt() == 352,
@@ -2213,17 +2235,22 @@ void testNativeRawPcmAndFallback() {
         Rig r;
         r.rx.infoAudioStreamMask = 0x01440800;
         r.rx.setupRejectCode = 400;
-        r.sender->setPresentationLatencyMs(50);
+        r.sender->setPresentationLatencyMs(28);
+        r.sender->setNonMediaLowLatency(true);
         REQUIRE(r.sender->setAudioPacketFrames(88), "88-frame configured before fallback test");
         runAp2Handshake(r, FakeReceiver::Mode::Ap2Transient, RaopDeviceInfo::Auth::HapTransient);
         REQUIRE(r.launchedOk && *r.launchedOk, "fallback retry succeeds");
-        CHECK(r.rx.streamSetups == 2 && !r.sender->usingRawPcm() && r.sender->latencyCompatibilityFallback(),
-              "single retry falls back to ALAC compatibility profile");
+        CHECK(r.rx.streamSetups == 2 && !r.sender->usingRawPcm() && !r.sender->usingNonMediaLowLatency() && r.sender->latencyCompatibilityFallback(),
+              "single retry falls back to ALAC media compatibility profile");
         auto plist = airplay::bplist::decode(bytesOf(r.rx.last("SETUP")->body));
+        CHECK(plist && !plist->find("isNonMediaSession"),
+              "fallback SETUP drops isNonMediaSession");
         const auto& st = plist->find("streams")->arr.front();
+        const auto* isMedia = st.find("isMedia");
         CHECK(st.find("audioFormat")->asInt() == 0x40000 && st.find("ct")->asInt() == 2
-              && st.find("spf")->asInt() == 352 && st.find("latencyMin")->asInt() == 11025,
-              "fallback SETUP uses ALAC, spf=352, latencyMin=11025");
+              && st.find("spf")->asInt() == 352 && st.find("latencyMin")->asInt() == 11025
+              && isMedia && isMedia->type == airplay::bplist::Value::Type::Bool && isMedia->b,
+              "fallback SETUP uses ALAC, spf=352, latencyMin=11025, isMedia=true");
         r.sender->stop();
     }
 }

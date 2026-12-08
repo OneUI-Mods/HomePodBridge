@@ -24,6 +24,7 @@ object NativeSender {
         packetFrames: Int,
         compressedAudio: Boolean,
         preferRawPcm: Boolean,
+        nonMediaLowLatency: Boolean,
         adaptiveBuffer: Boolean,
         networkPriority: Boolean,
         awaitCapture: Boolean,

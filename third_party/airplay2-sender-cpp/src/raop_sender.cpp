@@ -100,6 +100,8 @@ struct RaopAp2State {
     bool        receiverSupportsRawPcm = false;
     // 今回のストリーム SETUP でネイティブ非圧縮 PCM (ct=1, audioFormat=0x800) を使用するか
     bool        useRawPcm = false;
+    // 今回のストリーム SETUP で Ambient/Non-media 低遅延経路 (isMedia=false, LLVAD) を使用するか
+    bool        useNonMediaLowLatency = false;
 };
 
 namespace {
@@ -688,6 +690,8 @@ void RaopSender::setNowPlaying(const std::string& title, const std::string& arti
 void RaopSender::sendMetadata_() {
     if (state_ != State::Streaming) return;
     if (!npKnown_) return;
+    // Non-media (Ambient LLVAD) セッションは Now Playing を所有しないため、メタデータ送信 (422) を抑止する
+    if (ap2_ && ap2_->useNonMediaLowLatency) return;
     // RTP-Info ties the metadata to the audio timeline (pyatv form:
     // "seq=<rtpseq>;rtptime=<rtptime>"). Session present for AP1; for
     // AP2 it may be empty (the receiver tolerates its absence).
@@ -1371,6 +1375,14 @@ void RaopSender::onPairingResponse_(int code, const Headers& headers, const std:
         return;
     }
 
+    const bool retrySessionSetup = pairStage_ == PairStage::Ap2Session && nonMediaLowLatency_
+        && !latencyCompatibilityFallback_ && (code == 400 || code == 406 || code == 451);
+    if (retrySessionSetup) {
+        latencyCompatibilityFallback_ = true;
+        warn_("Cast: non-media session SETUP rejected ({}); retrying standard media session once", code);
+        sendAp2SetupSession_();
+        return;
+    }
     const bool retryStreamSetup = pairStage_ == PairStage::Ap2Stream && !latencyCompatibilityFallback_
         && (code == 400 || code == 406 || code == 415 || code == 451);
     if (pairStage_ == PairStage::Ap2Stream && code >= 400 && code <= 599
@@ -1907,6 +1919,11 @@ void RaopSender::sendAp2SetupSession_() {
     d.emplace_back("sessionUUID", Value::str(ap2_->sessionUuid));
     d.emplace_back("timingPort", Value::integer(localTimingPort_));
     d.emplace_back("timingProtocol", Value::str("NTP"));
+    if (nonMediaLowLatency_ && !latencyCompatibilityFallback_) {
+        // セッション SETUP 段階で isNonMediaSession=true を宣言し、HomePod 側が media AVAudioSession (1024フレーム VAD) を
+        // 先に起動・ハイジャックしてしまうのを防ぐ。
+        d.emplace_back("isNonMediaSession", Value::boolean(true));
+    }
     d.emplace_back("isMultiSelectAirPlay", Value::boolean(true));
     d.emplace_back("groupContainsGroupLeader", Value::boolean(false));
     d.emplace_back("macAddress", Value::str(identity_.deviceId));
@@ -2005,7 +2022,13 @@ void RaopSender::sendAp2SetupStream_() {
         stream.emplace_back("dataPort", Value::integer(localAudioPort_));
         stream.emplace_back("ct", Value::integer(2));                // ALAC
     }
-    stream.emplace_back("isMedia", Value::boolean(true));
+    // HomePod (B520等) の AirPlayReceiver は isMedia=false (Ambientセッション) でのみ
+    // AVAudioSessionModeLowLatency (VirtualAudioDevice_LowLatency: 256フレーム=5.33ms) を有効化し、
+    // 通常Media経路 (1024フレーム=21.33ms) よりハードウェア固定遅延を 16ms 短縮できる。
+    // 互換フォールバック時は通常の isMedia=true へ戻す。
+    const bool useNonMedia = nonMediaLowLatency_ && !latencyCompatibilityFallback_;
+    ap2_->useNonMediaLowLatency = useNonMedia;
+    stream.emplace_back("isMedia", Value::boolean(!useNonMedia));
     stream.emplace_back("latencyMax", Value::integer(advertisedReceiverMaximumFrames()));
     stream.emplace_back("latencyMin", Value::integer(advertisedReceiverMinimumFrames()));
     stream.emplace_back("shk", Value::bytes(ap2_->audioKey));
@@ -2019,6 +2042,11 @@ void RaopSender::sendAp2SetupStream_() {
     Array streams;
     streams.push_back(Value::object(std::move(stream)));
     Dict d;
+    if (useNonMedia) {
+        // ストリーム SETUP でも _airplayReqProcessor_requestProcessSetupPlist が isNonMediaSession を再評価し、
+        // 省略時は IsMediaSession: no -> yes へ昇格させてしまうため両方へ明示する。
+        d.emplace_back("isNonMediaSession", Value::boolean(true));
+    }
     d.emplace_back("streams", Value::array(std::move(streams)));
     const auto reqBody = airplay::bplist::encode(Value::object(std::move(d)));
     pairStage_ = PairStage::Ap2Stream;
@@ -2070,8 +2098,8 @@ void RaopSender::handleAp2SetupStream_(const std::string& body) {
     backlog_.assign(shortAudioPackets_ ? (packetFrames_ == 44 ? 8192 : 4096) : kBacklogSize, {});
     backlogSeq_.assign(backlog_.size(), -1);
     if (adaptiveInputBuffer_) inputBufferFrames_ = 352;
-    info_("Cast: audio packetFrames={} rawPcm={} partialAlac={}",
-          packetFrames_, ap2_->useRawPcm, shortAudioPackets_ && !ap2_->useRawPcm);
+    info_("Cast: audio packetFrames={} rawPcm={} nonMediaLLVAD={} partialAlac={}",
+          packetFrames_, ap2_->useRawPcm, ap2_->useNonMediaLowLatency, shortAudioPackets_ && !ap2_->useRawPcm);
     timingPort_ = serverPort_;   // NTP timing rides the same host
     info_("Cast: AirPlay 2 stream SETUP ok, dataPort={} controlPort={}",
           serverPort_, controlPort_);
@@ -2163,6 +2191,10 @@ void RaopSender::setCompressedAudio(bool enabled) {
 
 bool RaopSender::usingRawPcm() const {
     return ap2_ && ap2_->useRawPcm;
+}
+
+bool RaopSender::usingNonMediaLowLatency() const {
+    return ap2_ && ap2_->useNonMediaLowLatency;
 }
 
 void RaopSender::sendAudioPacket_() {

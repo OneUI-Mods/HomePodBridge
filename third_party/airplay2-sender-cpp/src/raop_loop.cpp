@@ -104,6 +104,28 @@ void disableSigpipe(sock_t s) {
 #endif
 }
 
+// Wi-Fi WMM 優先キュー (AC_VO: DSCP EF = 46 << 2, Linux SO_PRIORITY = 6) をソケットへ適用する。
+void applySocketPriority(sock_t fd) {
+    const int expeditedForwarding = 46 << 2;
+    ::setsockopt(fd, IPPROTO_IP, IP_TOS,
+                 reinterpret_cast<const char*>(&expeditedForwarding),
+                 sizeof(expeditedForwarding));
+#if defined(__linux__)
+    const int voicePriority = 6;
+    ::setsockopt(fd, SOL_SOCKET, SO_PRIORITY, &voicePriority, sizeof(voicePriority));
+#endif
+}
+
+// Linux の遅延 ACK (最大 40ms) による制御/イベントチャネルの応答遅延を抑止する。
+void enableQuickAck(sock_t fd) {
+#if defined(__linux__) && defined(TCP_QUICKACK)
+    int one = 1;
+    ::setsockopt(fd, IPPROTO_TCP, TCP_QUICKACK, &one, sizeof(one));
+#else
+    (void)fd;
+#endif
+}
+
 bool toSockAddr(const std::string& ip, uint16_t port, sockaddr_in& out) {
     std::memset(&out, 0, sizeof(out));
     out.sin_family = AF_INET;
@@ -165,17 +187,18 @@ struct UdpSlot {
     uint64_t sends=0,errors=0,maximumSendUs=0;
     int tos=-1,priority=-1;
     int64_t maximumQueue=-1;
-    // 毎パケットの inet_pton() を省くための送信先 sockaddr_in キャッシュ
+    // 毎パケットの inet_pton() およびカーネル経路探索を省くための送信先キャッシュ
     std::string cachedIp;
     uint16_t cachedPort = 0;
     sockaddr_in cachedAddr{};
     bool hasCachedAddr = false;
+    bool connected = false;
 #if defined(__linux__)
     UdpTxProbe tx;
 #endif
     void reset() {
         fd=kBadSock;sends=errors=maximumSendUs=0;tos=priority=-1;maximumQueue=-1;
-        cachedIp.clear();cachedPort=0;hasCachedAddr=false;
+        cachedIp.clear();cachedPort=0;hasCachedAddr=false;connected=false;
 #if defined(__linux__)
         tx.reset();
 #endif
@@ -279,6 +302,8 @@ void RaopLoop::tcpConnect(RaopTcp ch, const std::string& host, uint16_t port) {
     disableSigpipe(fd);
     int one = 1;
     ::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&one), sizeof(one));
+    if (d_->priority) applySocketPriority(fd);
+    enableQuickAck(fd);
 
     // non-blocking connect: 0 (loopback can complete at once) or
     // in-progress are both "connecting"; pump() confirms via POLLOUT +
@@ -354,6 +379,9 @@ uint16_t RaopLoop::udpBind(RaopUdp which) {
     if (fd == kBadSock) return 0;
     int rcvbuf = 256 * 1024;   // best effort, retransmit requests are bursty
     ::setsockopt(fd, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&rcvbuf), sizeof(rcvbuf));
+    // 送信キューのバッファブロートを抑えつつ再送バーストを吸収できる 64 KB を設定する
+    int sndbuf = 64 * 1024;
+    ::setsockopt(fd, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char*>(&sndbuf), sizeof(sndbuf));
     sockaddr_in addr{};
     addr.sin_family      = AF_INET;
     addr.sin_addr.s_addr = htonl(INADDR_ANY);
@@ -366,20 +394,14 @@ uint16_t RaopLoop::udpBind(RaopUdp which) {
     const RaopEndpoint local = localOf(fd);
     if (local.port == 0) { closeSocket(fd); return 0; }
     u.fd = fd;
-    if(d_->priority) {
-        const int expeditedForwarding=46<<2;
-        ::setsockopt(fd,IPPROTO_IP,IP_TOS,reinterpret_cast<const char*>(&expeditedForwarding),sizeof(expeditedForwarding));
-#if defined(__linux__)
-        const int voicePriority=6;
-        ::setsockopt(fd,SOL_SOCKET,SO_PRIORITY,&voicePriority,sizeof(voicePriority));
-#endif
-    }
+    if (d_->priority) applySocketPriority(fd);
     socklen_t optionSize=sizeof(int);
     if(::getsockopt(fd,IPPROTO_IP,IP_TOS,reinterpret_cast<char*>(&u.tos),&optionSize)!=0)u.tos=-1;
 #if defined(__linux__)
     optionSize=sizeof(int);
     if(::getsockopt(fd,SOL_SOCKET,SO_PRIORITY,&u.priority,&optionSize)!=0)u.priority=-1;
-    if(which==RaopUdp::Audio)u.tx.open(fd);
+    // 優先モード時は TX タイムスタンプ標本間隔を 1/64 に間引き、送信スレッドの POLLERR 起床を 1/4 に抑える
+    if(which==RaopUdp::Audio)u.tx.open(fd, d_->priority ? 64u : 16u);
 #endif
     return local.port;
 }
@@ -392,23 +414,32 @@ void RaopLoop::udpSend(RaopUdp which, const RaopEndpoint& to, std::span<const ui
         u.cachedIp = to.ip;
         u.cachedPort = to.port;
         u.hasCachedAddr = true;
+        // 音声専用 UDP ソケットは送信先を connect() してカーネル経路キャッシュ (sk_dst_cache) を有効化する。
+        // 制御/タイミングソケットは別ポートからの着信を受信しうるため未接続のまま維持する。
+        if (which == RaopUdp::Audio) {
+            u.connected = (::connect(u.fd, reinterpret_cast<const sockaddr*>(&u.cachedAddr),
+                                     sizeof(u.cachedAddr)) == 0);
+        }
     }
     const sockaddr_in& addr = u.cachedAddr;
     const auto begin=std::chrono::steady_clock::now();
 #if defined(__linux__)
     const auto sent=which==RaopUdp::Audio
-        ?u.tx.send(u.fd,bytes.data(),bytes.size(),kSendFlags,addr)
+        ? u.tx.send(u.fd,bytes.data(),bytes.size(),kSendFlags,addr,u.connected)
         : ::sendto(u.fd,bytes.data(),bytes.size(),kSendFlags,reinterpret_cast<const sockaddr*>(&addr),sizeof(addr));
 #else
-    const auto sent=::sendto(u.fd,reinterpret_cast<const char*>(bytes.data()),buflen_t(bytes.size()),
-        kSendFlags,reinterpret_cast<const sockaddr*>(&addr),sizeof(addr));
+    const auto sent = u.connected
+        ? ::send(u.fd, reinterpret_cast<const char*>(bytes.data()), buflen_t(bytes.size()), kSendFlags)
+        : ::sendto(u.fd, reinterpret_cast<const char*>(bytes.data()), buflen_t(bytes.size()),
+                   kSendFlags, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr));
 #endif
     ++u.sends;if(sent<0 || size_t(sent)!=bytes.size())++u.errors;
     const auto micros=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-begin).count();
     u.maximumSendUs=std::max(u.maximumSendUs,static_cast<uint64_t>(micros));
 #if defined(__linux__)
-    // 音声パケット送出を遅らせないよう、エラーキューのタイムスタンプ回収は送信完了後に16パケット周期で行う。
-    if(which==RaopUdp::Audio && u.tx.active && (u.sends & 15)==0)u.tx.drain(u.fd);
+    // 音声パケット送出を遅らせないよう、エラーキューのタイムスタンプ回収は標本間隔に合わせてまとめて行う。
+    const uint32_t drainMask = u.tx.sampleInterval() - 1u;
+    if(which==RaopUdp::Audio && u.tx.active && (u.sends & drainMask)==0)u.tx.drain(u.fd);
 #endif
 }
 
@@ -566,6 +597,7 @@ void RaopLoop::pump(RaopSender& sender, std::chrono::milliseconds maxWait) {
             }
             s.connecting = false;
             s.connected  = true;
+            enableQuickAck(s.fd);
             const uint32_t gen = s.gen;
             const RaopEndpoint local = localOf(s.fd), peer = peerOf(s.fd);
             sender.onTcpConnected(ch, local, peer);
@@ -599,6 +631,7 @@ void RaopLoop::pump(RaopSender& sender, std::chrono::milliseconds maxWait) {
             for (;;) {
                 const auto n = ::recv(s.fd, reinterpret_cast<char*>(buf), buflen_t(sizeof(buf)), 0);
                 if (n > 0) {
+                    enableQuickAck(s.fd);
                     const uint32_t gen = s.gen;
                     sender.onTcpData(ch, std::span<const uint8_t>(buf, size_t(n)));
                     if (s.fd != e.fd || s.gen != gen) break;   // the sender closed it

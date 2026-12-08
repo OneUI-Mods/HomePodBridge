@@ -29,6 +29,8 @@ constructor(
     shortPacketFrames: Int = 88,
     ultraLowLatency: Boolean = false,
     nativePcm: Boolean = true,
+    ambientLowLatency: Boolean = false,
+    ultraLatencyMs: Int = DEFAULT_ULTRA_LATENCY_MS,
 ) {
     val wholeDevice: Boolean
     val bufferMs: Int
@@ -51,6 +53,10 @@ constructor(
     val ultraLowLatency: Boolean
     /** 非圧縮時に AirPlay 2 ネイティブPCM (ct=1, audioFormat=0x800) を優先使用するか（false時は通常ALAC ct=2）。 */
     val nativePcm: Boolean
+    /** HomePod mini の Ambient セッション (isMedia=false) で LLVAD (256フレーム=5.33ms) を使うか。 */
+    val ambientLowLatency: Boolean
+    /** 超低遅延モードで単一枠・スライダーから調整する目標遅延 (ms)。 */
+    val ultraLatencyMs: Int
 
     fun save(context: Context) {
         saveTo(context.getSharedPreferences("stream", Context.MODE_PRIVATE))
@@ -69,6 +75,8 @@ constructor(
             .putBoolean("highQuality", highQuality)
             .putBoolean("compressedAudio", compressedAudio)
             .putBoolean("nativePcm", nativePcm)
+            .putBoolean("ambientLowLatency", ambientLowLatency)
+            .putInt("ultraLatencyMs", ultraLatencyMs)
             .putBoolean("adaptiveBuffer", adaptiveBuffer)
             .putBoolean("deviceBuffer", deviceBuffer)
             .putBoolean("dedicatedCapture", dedicatedCapture)
@@ -107,6 +115,8 @@ constructor(
             shortPacketFrames,
             ultraLowLatency,
             nativePcm,
+            ambientLowLatency,
+            ultraLatencyMs,
         )
     }
 
@@ -131,6 +141,8 @@ constructor(
             shortPacketFrames,
             profile == 4,
             nativePcm,
+            ambientLowLatency,
+            ultraLatencyMs,
         )
     }
 
@@ -155,6 +167,8 @@ constructor(
             shortPacketFrames,
             ultraLowLatency,
             nativePcm,
+            ambientLowLatency,
+            ultraLatencyMs,
         )
     }
 
@@ -180,6 +194,63 @@ constructor(
             shortPacketFrames,
             ultraLowLatency,
             enabled,
+            ambientLowLatency,
+            ultraLatencyMs,
+        )
+    }
+
+    /** HomePod mini の Ambient セッション (isMedia=false / LLVAD 256フレーム) 使用可否を切り替える。 */
+    fun withAmbientLowLatency(enabled: Boolean): StreamSettings {
+        return StreamSettings(
+            wholeDevice,
+            bufferMs,
+            blockMs,
+            latencyMs,
+            lowLatency,
+            highQuality,
+            compressedAudio,
+            adaptiveBuffer,
+            deviceBuffer,
+            deviceBufferFrames,
+            dedicatedCapture,
+            receiverTiming,
+            shortAudioPackets,
+            shortMixerPeriod,
+            manualMode,
+            phoneTiming,
+            shortPacketFrames,
+            ultraLowLatency,
+            nativePcm,
+            enabled,
+            ultraLatencyMs,
+        )
+    }
+
+    /** 超低遅延モードの目標遅延 (ms) を更新する。超低遅延モード有効時は連動タイミングも同時に更新する。 */
+    fun withUltraLatencyMs(ms: Int): StreamSettings {
+        val clamped = BufferLimits.clamp(ms, BufferLimits.TIMING_MIN_MS, BufferLimits.TIMING_MAX_MS)
+        return StreamSettings(
+            wholeDevice,
+            bufferMs,
+            blockMs,
+            if (ultraLowLatency) clamped else latencyMs,
+            lowLatency,
+            highQuality,
+            compressedAudio,
+            adaptiveBuffer,
+            deviceBuffer,
+            deviceBufferFrames,
+            dedicatedCapture,
+            if (ultraLowLatency) ReceiverTiming.linked(clamped) else receiverTiming,
+            shortAudioPackets,
+            shortMixerPeriod,
+            manualMode,
+            phoneTiming,
+            shortPacketFrames,
+            ultraLowLatency,
+            nativePcm,
+            ambientLowLatency,
+            clamped,
         )
     }
 
@@ -203,6 +274,11 @@ constructor(
         return !compressedAudio && nativePcm
     }
 
+    /** 実際に Ambient/LLVAD 経路 (isMedia=false) を要求するかどうかを返す。 */
+    fun effectiveAmbientLowLatency(): Boolean {
+        return ultraLowLatency || ambientLowLatency
+    }
+
     fun withBuffers(buffer: Int, block: Int, latency: Int): StreamSettings {
         return StreamSettings(
             wholeDevice,
@@ -224,6 +300,8 @@ constructor(
             shortPacketFrames,
             false,
             nativePcm,
+            ambientLowLatency,
+            ultraLatencyMs,
         )
     }
 
@@ -248,6 +326,8 @@ constructor(
             shortPacketFrames,
             ultraLowLatency,
             nativePcm,
+            ambientLowLatency,
+            ultraLatencyMs,
         )
     }
 
@@ -272,6 +352,8 @@ constructor(
             shortPacketFrames,
             ultraLowLatency,
             nativePcm,
+            ambientLowLatency,
+            ultraLatencyMs,
         )
     }
 
@@ -296,6 +378,8 @@ constructor(
             shortPacketFrames,
             ultraLowLatency,
             nativePcm,
+            ambientLowLatency,
+            ultraLatencyMs,
         )
     }
 
@@ -320,6 +404,8 @@ constructor(
             shortPacketFrames,
             ultraLowLatency,
             nativePcm,
+            ambientLowLatency,
+            ultraLatencyMs,
         )
     }
 
@@ -344,6 +430,8 @@ constructor(
             shortPacketFrames,
             ultraLowLatency,
             nativePcm,
+            ambientLowLatency,
+            ultraLatencyMs,
         )
     }
 
@@ -368,6 +456,8 @@ constructor(
             shortPacketFrames,
             ultraLowLatency,
             nativePcm,
+            ambientLowLatency,
+            ultraLatencyMs,
         )
     }
 
@@ -392,6 +482,8 @@ constructor(
             shortPacketFrames,
             ultraLowLatency,
             nativePcm,
+            ambientLowLatency,
+            ultraLatencyMs,
         )
     }
 
@@ -416,6 +508,8 @@ constructor(
             shortPacketFrames,
             if (enabled) false else ultraLowLatency,
             nativePcm,
+            ambientLowLatency,
+            ultraLatencyMs,
         )
     }
 
@@ -440,6 +534,8 @@ constructor(
             shortPacketFrames,
             ultraLowLatency,
             nativePcm,
+            ambientLowLatency,
+            ultraLatencyMs,
         )
     }
 
@@ -470,9 +566,11 @@ constructor(
             effectiveShortMixerPeriod(),
             true,
             if (effectiveShortMixerPeriod()) effectivePhoneTiming() else PhoneTiming(21, 800),
-            if (ultraLowLatency) 44 else shortPacketFrames,
+            if (ultraLowLatency) 88 else shortPacketFrames,
             false,
             nativePcm,
+            effectiveAmbientLowLatency(),
+            ultraLatencyMs,
         )
     }
 
@@ -480,13 +578,16 @@ constructor(
         if (selected == 3) return asManual()
         require(!(selected < 0 || selected > 4))
         if (selected == 4) {
-            // 超低遅延モード（極限）：専用HAL・1.09ms周期・64フレーム待ち・送信前0ms・
-            // 44フレーム(1ms)ネイティブPCM・latencyMin=0ms・再生目標44ms・標準経路時も最小928フレーム。
+            // 超低遅延モード：専用HAL・1.09ms周期・64フレーム待ち・送信前0ms・
+            // 88フレーム(2ms, 500pkt/s)ネイティブPCM・Ambient LLVAD (isMedia=false)・
+            // latencyMin=0ms・ユーザー調整可能な目標遅延(ultraLatencyMs)・標準経路時も最小928フレーム。
+            // ※ 44フレーム(1000pkt/s)はWi-Fi途切れを増やすため既定は88フレームとし、必要時は完全マニュアルで選択可能。
+            val targetMs = ultraLatencyMs
             return StreamSettings(
                 wholeDevice = wholeDevice,
                 bufferMs = 0,
                 blockMs = 2,
-                latencyMs = 44,
+                latencyMs = targetMs,
                 lowLatency = false,
                 highQuality = false,
                 compressedAudio = false,
@@ -494,14 +595,16 @@ constructor(
                 deviceBuffer = true,
                 deviceBufferFrames = 928,
                 dedicatedCapture = true,
-                receiverTiming = ReceiverTiming.linked(44),
+                receiverTiming = ReceiverTiming.linked(targetMs),
                 shortAudioPackets = true,
                 shortMixerPeriod = true,
                 manualMode = false,
                 phoneTiming = PhoneTiming.fastest(),
-                shortPacketFrames = 44,
+                shortPacketFrames = 88,
                 ultraLowLatency = true,
                 nativePcm = true,
+                ambientLowLatency = true,
+                ultraLatencyMs = targetMs,
             )
         }
         var base = withProfile(selected)
@@ -509,6 +612,7 @@ constructor(
         return base!!
             .withAdaptiveBuffer(false)!!
             .withCompression(false)!!
+            .withAmbientLowLatency(false)!!
             .withDedicatedCapture(selected == 1)!!
             .withShortMixerPeriod(selected == 1)!!
             .withShortAudioPackets(selected == 1)!!
@@ -547,6 +651,8 @@ constructor(
             frames,
             ultraLowLatency,
             nativePcm,
+            ambientLowLatency,
+            ultraLatencyMs,
         )
     }
 
@@ -556,7 +662,7 @@ constructor(
 
     fun packetFramesForBackend(dedicatedActive: Boolean): Int {
         if (!dedicatedActive || !effectiveShortAudioPackets()) return 352
-        return if (ultraLowLatency) 44 else shortPacketFrames
+        return if (ultraLowLatency) 88 else shortPacketFrames
     }
 
     fun requestedReceiverMinimumMs(): Int {
@@ -614,7 +720,7 @@ constructor(
     }
 
     fun effectiveLatencyMs(): Int {
-        return if (ultraLowLatency) 44
+        return if (ultraLowLatency) ultraLatencyMs
         else if (lowLatency) 50
         else if (highQuality) 1500 else latencyMs
     }
@@ -637,6 +743,7 @@ constructor(
         var lowLatency: Boolean = lowLatency
         var highQuality: Boolean = highQuality
         var ultraLowLatency: Boolean = ultraLowLatency
+        var ultraLatencyMs: Int = ultraLatencyMs
         var deviceBufferFrames: Int = deviceBufferFrames
         var receiverTiming: ReceiverTiming? = receiverTiming
         var manualMode: Boolean = manualMode
@@ -648,6 +755,12 @@ constructor(
             BufferLimits.clamp(blockMs, BufferLimits.CAPTURE_MIN_MS, BufferLimits.CAPTURE_MAX_MS)
         latencyMs =
             BufferLimits.clamp(latencyMs, BufferLimits.TIMING_MIN_MS, BufferLimits.TIMING_MAX_MS)
+        ultraLatencyMs =
+            BufferLimits.clamp(
+                ultraLatencyMs,
+                BufferLimits.TIMING_MIN_MS,
+                BufferLimits.TIMING_MAX_MS,
+            )
         deviceBufferFrames = if (deviceBufferFrames == 928) 928 else 1856
         if (ultraLowLatency) {
             lowLatency = false
@@ -660,7 +773,7 @@ constructor(
         if (receiverTiming == null) {
             receiverTiming =
                 ReceiverTiming.linked(
-                    if (ultraLowLatency) 44
+                    if (ultraLowLatency) ultraLatencyMs
                     else if (lowLatency) 50 else if (highQuality) 1500 else latencyMs
                 )
         }
@@ -684,9 +797,18 @@ constructor(
         this.shortPacketFrames = shortPacketFrames
         this.ultraLowLatency = ultraLowLatency
         this.nativePcm = nativePcm
+        this.ambientLowLatency = ambientLowLatency
+        this.ultraLatencyMs = ultraLatencyMs
     }
 
     companion object {
+        /** 超低遅延モードの初期目標遅延 (ms)。環境別の最小発音値（目安55ms前後）に対し一定の余裕を持つ値。 */
+        const val DEFAULT_ULTRA_LATENCY_MS: Int = 80
+        /** 超低遅延モードの調整スライダー下限 (ms)。数値入力枠では10msまで入力可能。 */
+        const val ULTRA_SLIDER_MIN_MS: Int = 40
+        /** 超低遅延モードの調整スライダー上限 (ms)。数値入力枠では2000msまで入力可能。 */
+        const val ULTRA_SLIDER_MAX_MS: Int = 200
+
         @JvmStatic
         fun load(context: Context): StreamSettings {
             return StreamSettings.read(context.getSharedPreferences("stream", Context.MODE_PRIVATE))
@@ -709,6 +831,9 @@ constructor(
                     dedicatedCapture = preferences.getBoolean("dedicatedCapture", false),
                     ultraLowLatency = preferences.getBoolean("ultraLowLatency", false),
                     nativePcm = preferences.getBoolean("nativePcm", true),
+                    ambientLowLatency = preferences.getBoolean("ambientLowLatency", false),
+                    ultraLatencyMs =
+                        preferences.getInt("ultraLatencyMs", DEFAULT_ULTRA_LATENCY_MS),
                 )
             val target = saved.effectiveLatencyMs()
             return saved
@@ -763,6 +888,10 @@ constructor(
 
     fun nativePcm(): Boolean = nativePcm
 
+    fun ambientLowLatency(): Boolean = ambientLowLatency
+
+    fun ultraLatencyMs(): Int = ultraLatencyMs
+
     fun adaptiveBuffer(): Boolean = adaptiveBuffer
 
     fun deviceBuffer(): Boolean = deviceBuffer
@@ -794,6 +923,8 @@ constructor(
             highQuality == other.highQuality &&
             compressedAudio == other.compressedAudio &&
             nativePcm == other.nativePcm &&
+            ambientLowLatency == other.ambientLowLatency &&
+            ultraLatencyMs == other.ultraLatencyMs &&
             adaptiveBuffer == other.adaptiveBuffer &&
             deviceBuffer == other.deviceBuffer &&
             deviceBufferFrames == other.deviceBufferFrames &&
@@ -815,6 +946,8 @@ constructor(
         result = 31 * result + highQuality.hashCode()
         result = 31 * result + compressedAudio.hashCode()
         result = 31 * result + nativePcm.hashCode()
+        result = 31 * result + ambientLowLatency.hashCode()
+        result = 31 * result + ultraLatencyMs.hashCode()
         result = 31 * result + adaptiveBuffer.hashCode()
         result = 31 * result + deviceBuffer.hashCode()
         result = 31 * result + deviceBufferFrames.hashCode()
@@ -829,5 +962,5 @@ constructor(
     }
 
     override fun toString(): String =
-        "StreamSettings[wholeDevice=$wholeDevice, bufferMs=$bufferMs, blockMs=$blockMs, latencyMs=$latencyMs, lowLatency=$lowLatency, ultraLowLatency=$ultraLowLatency, highQuality=$highQuality, compressedAudio=$compressedAudio, nativePcm=$nativePcm, adaptiveBuffer=$adaptiveBuffer, deviceBuffer=$deviceBuffer, deviceBufferFrames=$deviceBufferFrames, dedicatedCapture=$dedicatedCapture, receiverTiming=$receiverTiming, shortAudioPackets=$shortAudioPackets, shortMixerPeriod=$shortMixerPeriod, manualMode=$manualMode, phoneTiming=$phoneTiming, shortPacketFrames=$shortPacketFrames]"
+        "StreamSettings[wholeDevice=$wholeDevice, bufferMs=$bufferMs, blockMs=$blockMs, latencyMs=$latencyMs, lowLatency=$lowLatency, ultraLowLatency=$ultraLowLatency, highQuality=$highQuality, compressedAudio=$compressedAudio, nativePcm=$nativePcm, ambientLowLatency=$ambientLowLatency, ultraLatencyMs=$ultraLatencyMs, adaptiveBuffer=$adaptiveBuffer, deviceBuffer=$deviceBuffer, deviceBufferFrames=$deviceBufferFrames, dedicatedCapture=$dedicatedCapture, receiverTiming=$receiverTiming, shortAudioPackets=$shortAudioPackets, shortMixerPeriod=$shortMixerPeriod, manualMode=$manualMode, phoneTiming=$phoneTiming, shortPacketFrames=$shortPacketFrames]"
 }
