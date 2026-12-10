@@ -9,24 +9,58 @@ android {
         applicationId 'net.ryuya_dev.homepodbridge'
         minSdk 35
         targetSdk 37
-        versionCode 70
-        versionName '0.2.29'
+        versionCode 71
+        versionName '0.2.30'
         buildConfigField 'int', 'VOLUME_LIMIT', '100'
-        ndk { abiFilters 'arm64-v8a', 'x86_64' }
+        // 実機 Galaxy (64bit arm64-v8a) 専用のため不要 ABI を除外して APK を軽量化
+        ndk { abiFilters 'arm64-v8a' }
         externalNativeBuild { cmake { arguments '-DANDROID_STL=c++_static' } }
     }
     buildFeatures { buildConfig true }
+    androidResources {
+        // 自アプリが提供するロケール（デフォルト英語・日本語）のみ保持
+        localeFilters += ['en', 'ja']
+    }
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
+    }
     buildTypes {
         release {
             debuggable false
             minifyEnabled true
             shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            vcsInfo { include = false }
         }
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
+    }
+    packaging {
+        jniLibs {
+            // Xposed/Vector ロードおよび 16KiB アライメント維持のため非圧縮 STORED 配置を維持
+            useLegacyPackaging = false
+        }
+        resources {
+            // libxposed メタデータ (META-INF/xposed/**) と assets/** 以外の不要メタデータを除外
+            excludes += [
+                'DebugProbesKt.bin',
+                'kotlin/**',
+                'META-INF/*.version',
+                'META-INF/androidx/**',
+                'META-INF/services/kotlinx.*',
+                'META-INF/LICENSE*',
+                'META-INF/NOTICE*',
+                'META-INF/DEPENDENCIES',
+                'META-INF/AL2.0',
+                'META-INF/LGPL2.1',
+                'META-INF/*.kotlin_module',
+                'kotlin-tooling-metadata.json',
+                'META-INF/com/android/build/gradle/app-metadata.properties',
+            ]
+        }
     }
     externalNativeBuild { cmake { path file('src/main/cpp/CMakeLists.txt'); version '4.1.2' } }
     lint { abortOnError true }
