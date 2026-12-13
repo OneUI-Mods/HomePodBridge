@@ -167,7 +167,7 @@ class MainActivity : AppCompatActivity(), BridgeState.Observer {
 
     public override fun onCreate(state: Bundle?) {
         setTheme(R.style.Theme_HomePodBridge)
-        DynamicColors.applyToActivityIfAvailable(this)
+        if (isMaterialYouEnabled(this)) DynamicColors.applyToActivityIfAvailable(this)
         super.onCreate(state)
         if (BridgeState.capture == null)
             BridgeState.receiverRejection = ReceiverRejection.load(this)
@@ -548,6 +548,8 @@ class MainActivity : AppCompatActivity(), BridgeState.Observer {
             ),
         )
         body.addView(card(guardControls))
+        layoutInflater.inflate(R.layout.material_you, body, true)
+        bindMaterialYou(body)
         body.addView(
             button(
                 getString(R.string.licenses),
