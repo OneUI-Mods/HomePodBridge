@@ -21,8 +21,8 @@ Galaxy（One UI）に加えて、AOSP ベースの他社 Android 端末（arrows
   - **超低遅延モード**では目標遅延の数値入力枠（`10〜2000 ms`）とスライダー（`40〜200 ms`・1 ms 刻み、既定 `80 ms`）から環境に合わせて素早く調整できます。
 - **Wi-Fi 低遅延最適化とスリープ時自動省電力**
   - 低遅延・超低遅延モードでは WMM 優先キュー（DSCP EF / AC_VO）と Wi-Fi 低遅延モードを自動有効化します。
-  - root 環境ではストリーミング中のみシステムの Wi-Fi 強制低遅延モードを有効にし、背面再生や画面オフ中でも音切れを抑えます。
-  - **スリープ中かつ無音が 15 秒続くと自動で省電力モードへ一時解放**し、画面点灯または音楽・ゲーム・動画・通知などあらゆる音声の再開を検知した瞬間に**再接続・音量リセットなしで即座に復帰**します。
+  - root 環境ではストリーミング中のみシステムの Wi-Fi 強制低遅延モードを有効にし、バックグラウンド再生中や画面オフ中の音切れを抑えます。
+  - **スリープ中に無音が 15 秒続くと、節電のため Wi-Fi 強制低遅延モードを自動で一時解除**します。画面が点灯するか、音楽・ゲーム・動画・ブラウザ・通知などの音声が再開すると、**再接続・音量リセットなしで即座に復帰**します。
 - **ハードウェア音量キー・システム音量パネル連動**
   - 端末全体モードで接続中は、端末の音量操作を HomePod 音量へ連動します（ユーザー補助サービス不要）。
 - **曲情報（Now Playing）送信**
@@ -35,8 +35,8 @@ Galaxy（One UI）に加えて、AOSP ベースの他社 Android 端末（arrows
 
 ## 対応環境
 
-- **OS / ABI**: Android 15〜17（API 35〜37）、`arm64-v8a` / `x86_64`
-- **システム連携（推奨）**: Vector（または互換 Xposed 環境）で対象に **System UI（`com.android.systemui`）** を指定
+- **OS / ABI**: Android 15〜17（API 35〜37）、`arm64-v8a` のみ
+- **システム連携（推奨）**: Vector（または互換 Xposed 環境）で **System UI（`com.android.systemui`）** のみを対象に指定
 - **root 権限（任意・推奨）**:
   - Wi-Fi 強制低遅延モードとスリープ時自動省電力
   - VPN 併用時の直接ローカルネットワーク経路確保
@@ -49,25 +49,33 @@ Galaxy（One UI）に加えて、AOSP ベースの他社 Android 端末（arrows
 
 ## 導入手順
 
+どちらのモードでも、まず [OneUI Mods Manager](https://github.com/OneUI-Mods/OneUIModsManager) または [GitHub Releases](https://github.com/OneUI-Mods/HomePodBridge/releases/latest) から最新安定版（`v0.2.32`）の署名済み release APK をインストールします。
+
 ### システム連携モード（推奨・Android 15〜17）
 
-1. 署名済み release APK をインストールします。
-2. Vector で **HomePod Bridge** を有効化し、スコープに **システム UI（`com.android.systemui`）** を選択します。
-3. Galaxy では GalaxyReload で、その他の端末では System UI の再起動（または端末再起動）でモジュールを読み込みます。
-4. root 機能（Wi-Fi 強制低遅延・VPN 回避・専用 HAL 経路）を使う場合は、KernelSU / Magisk 等で HomePod Bridge にスーパーユーザー権限を許可します。
-5. HomePod Bridge を開きます（Android 17 ではローカルネットワークへのアクセスを許可）。
-6. 「音声共有を開始」を押し、表示された HomePod の「接続」を押します（システムのメディア出力や Apple Music のキャスト一覧からも選択できます）。
-7. 接続直後は常に**ミュート（0%）**から始まります。アプリまたはシステムの音量スライダーで調整してください。
+1. Vector で **HomePod Bridge** を有効化し、スコープに **System UI（`com.android.systemui`）** のみを選択します。
+2. Galaxy では GalaxyReload で、その他の端末では System UI の再起動（または端末再起動）でモジュールを読み込みます。
+3. root 機能（Wi-Fi 強制低遅延・VPN 回避・専用 HAL 経路）を使う場合は、KernelSU / Magisk 等で HomePod Bridge にスーパーユーザー権限を許可します。
+4. HomePod Bridge を開きます（Android 17 ではローカルネットワークへのアクセスを許可）。
+5. 「音声共有を開始」を押し、表示された HomePod の「接続」を押します（システムのメディア出力や Apple Music のキャスト一覧からも選択できます）。
+6. 接続直後は常に**ミュート（0%）**から始まります。アプリまたはシステムの音量スライダーで調整してください。
 
 ### 標準共有モード（モジュールを使わない場合）
 
-システム連携が利用できない環境では、案内ダイアログから **「標準の共有を使う」** を明示的に選択し、Android の共有許可画面を承認してからアプリ内で HomePod を選びます。なお、Android の仕様により端末スピーカーからも同時に音が出る場合があります。
+「音声共有を開始」を押し、システム連携が利用できない場合に表示される案内ダイアログで **「標準の共有を使う」** を選択します。Android の共有許可画面を承認してからアプリ内で HomePod を選びます。なお、Android の仕様により端末スピーカーからも同時に音が出る場合があります。
+
+---
+
+## アプリの画面と設定
+
+アプリ全体で Material 3 を採用し、**「接続」「音声」「調整」「診断」** の 4 つのタブから操作できます。
+
+- **Material You** は「調整」タブで切り替えられます。初期設定はオンで、対応端末では Dynamic Color により壁紙に合わせたテーマカラーを適用します。オフにした場合や非対応端末では、標準のブルーテーマを使用します。
+- **「調整」→「オープンソースライセンス」** を開くと、アプリ本体とオープンソースライブラリのライセンスをフルスクリーンの一覧でまとめて検索できます。項目を選ぶと詳細画面に全文が表示され、「コピー」を押すとクリップボードにコピーできます。
 
 ---
 
 ## 音声プロファイルと遅延設定
-
-アプリは Material UI の **「接続」「音声」「調整」「診断」** の 4 タブで構成されています。
 
 | プロファイル | 概要 |
 |---|---|
@@ -98,20 +106,26 @@ Galaxy（One UI）に加えて、AOSP ベースの他社 Android 端末（arrows
 
 ## 診断と計測
 
-「診断」タブでは、接続準備の各段階、送信エラー・再送・遅れパケット数、取り込みからの推定経過時間、Wi-Fi 低遅延状態（有効／スリープ無音で自動省電力待機中など）を確認できます。Wi-Fi の片道時間や HomePod 内部処理など実測できない項目は未測定として区別し、バッファー目標値を実測遅延として合算しません。
+「診断」タブでは、接続準備の各段階、UDP 送信エラー・再送・遅れパケット数、取り込みからの推定経過時間、Wi-Fi 低遅延状態（有効／スリープ無音で自動省電力待機中など）を確認できます。Wi-Fi の片道時間や HomePod 内部処理など実測できない項目は未測定として区別し、バッファー目標値を実測遅延として合算しません。
 
 ---
 
 ## 起動後の挙動と更新後の互換性
 
 - **初回ロック解除待機**: 端末起動後のフック初期化は初回ロック解除をイベント駆動で待ってから行います。通常の再ロックでは再初期化せず、省電力動作やセキュリティを維持します。
-- **OS / System UI 更新後**: One UI 音量ライブラリを搭載した System UI の更新後は、HomePod Bridge を一度開くと内部で互換性チェックとキャッシュ更新を行います。一意に確認できない機能は安全のため自動で停止します。それ以外の System UI では標準 AOSP インターフェースを自動判別して使用します。
+- **System UI クラッシュ保護**（`SystemUiCrashGuard`）は、10 分以内に System UI の異常終了を 3 回検知すると、HomePod Bridge の System UI フックを自動で一時停止します。
+  - 保護が発動したら、「接続」タブのバナーまたは「調整」→「System UI クラッシュ保護」で状態を確認できます。
+  - 再開するには、どちらかの画面で「保護をリセット」を押してから System UI を再読み込みします。モジュール・OS・System UI のいずれかを更新した場合は、手動リセットなしで System UI を再読み込みすると保護が解除されます。Galaxy では GalaxyReload を使用してください。
+- **OS / System UI 更新後**は、HomePod Bridge を一度開いてください。One UI の音量ライブラリがある端末では、DexKit が音量操作に必要なシンボルを動的に解決します。互換性チェックの結果はモジュール・OS・System UI のバージョンごとに世代管理し、キャッシュの整合性を検証してから再利用します。
+  - 対象を一意に特定できない場合は、該当する機能だけを自動で停止します。One UI の音量ライブラリがない端末では、標準の AOSP インターフェースを検出して自動で切り替えます。
 
 ---
 
 ## 開発・ビルド
 
 JDK 27、Android SDK / Build Tools 37、NDK `30.0.16248370`、CMake `4.1.2` を使用します。
+
+release APK は R8 によるコード圧縮とリソース縮小を有効にし、ネイティブライブラリを `arm64-v8a`、言語リソースを英語・日本語に絞って軽量化しています。
 
 ```sh
 ./gradlew :app:testDebugUnitTest :app:lintRelease :app:assembleRelease
@@ -127,6 +141,6 @@ python3 tools/check_apk.py app/build/outputs/apk/release/app-release-unsigned.ap
 
 ## ライセンス
 
-本プロジェクトは **Apache-2.0** です。AirPlay 2 送信部分は [airplay2-sender-cpp](https://github.com/akustikrausch/airplay2-sender-cpp) を利用し、上流コミットを `third_party/airplay2-sender-cpp/UPSTREAM.txt` に固定しています。Mbed TLS・Apple ALAC コーデック等も含め、アプリ内の「オープンソースライセンス」から確認できます。
+本プロジェクトは **Apache-2.0** です。AirPlay 2 送信部分は [airplay2-sender-cpp](https://github.com/akustikrausch/airplay2-sender-cpp) を利用し、上流コミットを [UPSTREAM.txt](third_party/airplay2-sender-cpp/UPSTREAM.txt) に記録しています。Mbed TLS・Apple ALAC コーデック等のライセンスと著作権表示も、アプリ内の「調整」→「オープンソースライセンス」から確認できます。
 
 AirMusic のソースや APK は一切流用していません。Apple、Samsung、FCNT、AirMusic、Vector の公式アプリではありません。
