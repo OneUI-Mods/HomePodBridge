@@ -1,13 +1,16 @@
 package net.ryuya_dev.homepodbridge.hook
 
-import net.ryuya_dev.homepodbridge.compat.compatibleName
+import dev.ryuya.xposedkit.AutoDeoptSession
 import io.github.libxposed.api.XposedInterface
 import java.lang.reflect.Executable
+import java.lang.reflect.Method
 import java.util.concurrent.locks.ReentrantReadWriteLock
+import net.ryuya_dev.homepodbridge.compat.compatibleName
 
 /** Hooks belong to the currently attached API 102 framework instance. */
 object Hooks {
     @Volatile private var framework: XposedInterface? = null
+    @Volatile private var deoptSession: AutoDeoptSession? = null
     private val calls = ReentrantReadWriteLock()
     @Volatile private var retired = false
 
@@ -30,13 +33,23 @@ object Hooks {
         api.log(4, "HomePodBridge", "libxposed API 102 attached")
     }
 
+    @JvmStatic
+    fun attachDeoptSession(session: AutoDeoptSession?) {
+        deoptSession = session
+    }
+
+    @JvmStatic
+    fun deoptimizeClassesSync(vararg classes: Class<*>) {
+        deoptSession?.deoptimizeClassesSync(*classes)
+    }
+
     @kotlin.jvm.JvmStatic
     private fun api(): XposedInterface =
         checkNotNull(framework) { "Modern hook framework not attached" }
 
     @JvmStatic
-    fun hook(method: Executable, callback: HookCallback): HookCallback.Unhook =
-        HookCallback.Unhook(
+    fun hook(method: Executable, callback: HookCallback): HookCallback.Unhook {
+        val handle =
             api()
                 .hook(method)
                 .setExceptionMode(XposedInterface.ExceptionMode.PASSTHROUGH)
@@ -52,7 +65,9 @@ object Hooks {
                         }
                     }
                 }
-        )
+        if (method is Method) deoptSession?.record(method)
+        return HookCallback.Unhook(handle)
+    }
 
     @JvmStatic
     fun hookAllMethods(

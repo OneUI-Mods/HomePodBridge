@@ -15,6 +15,8 @@ import android.os.SystemClock
 import android.os.UserManager
 import android.provider.Settings.Global
 import android.util.AtomicFile
+import dev.ryuya.xposedkit.CrashGuardPolicy
+import dev.ryuya.xposedkit.CrashGuardState
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -128,10 +130,32 @@ internal class SystemUiCrashGuardState {
         boot = currentBoot
         lastObserved = now
 
-        if (!blocked && crashes.size >= LIMIT) {
-            blocked = true
-            cause = if (countedUnhealthy) CAUSE_UNHEALTHY_LOOP else CAUSE_CRASH_LOOP
-            lastStopAt = now
+        if (!blocked && crashes.isNotEmpty()) {
+            // 期間内の最新の終了を今回の 1 件として扱い、残りを過去の回数として渡す。
+            val scopeSignature = "$fingerprint|$hostVersion"
+            val (_, next) =
+                CrashGuardPolicy.evaluateBegin(
+                    CrashGuardState(
+                        moduleVersion = moduleVersion,
+                        scopeSignature = scopeSignature,
+                        strikes = crashes.size - 1,
+                        disabled = false,
+                        resetEpoch = resetEpoch,
+                        lastAttemptAtMs = crashes.last(),
+                        windowStartAtMs = crashes.first(),
+                    ),
+                    moduleVersion = moduleVersion,
+                    scopeSignature = scopeSignature,
+                    resetEpoch = resetEpoch,
+                    nowMs = crashes.last(),
+                    maxStrikes = LIMIT,
+                    strikeWindowMs = WINDOW_MS,
+                )
+            if (next.disabled) {
+                blocked = true
+                cause = if (countedUnhealthy) CAUSE_UNHEALTHY_LOOP else CAUSE_CRASH_LOOP
+                lastStopAt = now
+            }
         }
     }
 
@@ -183,7 +207,9 @@ internal class SystemUiCrashGuardState {
     }
 
     private fun clearSuppression() {
-        blocked = false
+        val clean =
+            CrashGuardPolicy.evaluateHealthy(moduleVersion, "$fingerprint|$hostVersion", resetEpoch)
+        blocked = clean.disabled
         cause = ""
         crashes.clear()
         armedPid = -1
@@ -196,8 +222,8 @@ internal class SystemUiCrashGuardState {
     }
 
     companion object {
-        const val LIMIT: Int = 3
-        const val WINDOW_MS: Long = 600_000L
+        const val LIMIT: Int = CrashGuardPolicy.DEFAULT_MAX_STRIKES
+        const val WINDOW_MS: Long = CrashGuardPolicy.DEFAULT_STRIKE_WINDOW_MS
         const val HEALTHY_DELAY_MS: Long = 18_000L
         const val IMPORTANCE_VISIBLE: Int = 200
         const val CAUSE_CRASH_LOOP: String = "crash_loop"

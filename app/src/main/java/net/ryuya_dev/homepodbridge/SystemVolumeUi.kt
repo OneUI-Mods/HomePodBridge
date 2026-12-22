@@ -45,6 +45,7 @@ object SystemVolumeUi {
                     },
                 )
             check(volumeChangedHooks.isNotEmpty()) { "onVolumeChangedW unavailable" }
+            Hooks.deoptimizeClassesSync(controller)
             val callbacks =
                 VolumeUiSymbols.findClassIfExists(
                     "com.android.systemui.volume.VolumeDialogControllerImpl\$MediaSessionsCallbacks",
@@ -72,7 +73,9 @@ object SystemVolumeUi {
                         },
                     )
                 } else emptySet()
-            if (remoteUpdateHooks.isEmpty()) {
+            if (callbacks != null && remoteUpdateHooks.isNotEmpty()) {
+                Hooks.deoptimizeClassesSync(callbacks)
+            } else {
                 // R8 最適化により MediaSessionsCallbacks.onRemoteUpdate がインライン化された ROM 向けフォールバック
                 val mediaSessionsClass =
                     VolumeUiSymbols.findClassIfExists(
@@ -80,19 +83,26 @@ object SystemVolumeUi {
                         loader,
                     )
                 if (mediaSessionsClass != null) {
-                    VolumeUiSymbols.hookAllMethods(
-                        mediaSessionsClass,
-                        "updateRemoteH",
-                        object : HookCallback() {
-                            override fun beforeHookedMethod(param: MethodHookParam) {
-                                val endpoint = SystemVolumeUi.active
-                                if (endpoint != null && param.args.size == 3 && param.args[1] is String?) {
-                                    val name = endpoint.receiverNameFor(param.args[0])
-                                    if (name != null) param.args[1] = name
+                    val mediaSessionHooks =
+                        VolumeUiSymbols.hookAllMethods(
+                            mediaSessionsClass,
+                            "updateRemoteH",
+                            object : HookCallback() {
+                                override fun beforeHookedMethod(param: MethodHookParam) {
+                                    val endpoint = SystemVolumeUi.active
+                                    if (
+                                        endpoint != null &&
+                                            param.args.size == 3 &&
+                                            param.args[1] is String?
+                                    ) {
+                                        val name = endpoint.receiverNameFor(param.args[0])
+                                        if (name != null) param.args[1] = name
+                                    }
                                 }
-                            }
-                        },
-                    )
+                            },
+                        )
+                    if (mediaSessionHooks.isNotEmpty())
+                        Hooks.deoptimizeClassesSync(mediaSessionsClass)
                 }
             }
             SystemVolumeUi.available = true
@@ -102,24 +112,27 @@ object SystemVolumeUi {
                     loader,
                 )
             if (reducer != null) {
-                VolumeUiSymbols.hookAllMethods(
-                    reducer,
-                    "reduce",
-                    object : HookCallback() {
-                        override fun beforeHookedMethod(param: MethodHookParam) {
-                            val endpoint = SystemVolumeUi.active
-                            if (endpoint == null || param.args.size != 2) return
-                            val handled = endpoint.handleIconAction(param.args[0], param.args[1])
-                            if (handled != null) param.setResult(handled)
-                        }
+                val reducerHooks =
+                    VolumeUiSymbols.hookAllMethods(
+                        reducer,
+                        "reduce",
+                        object : HookCallback() {
+                            override fun beforeHookedMethod(param: MethodHookParam) {
+                                val endpoint = SystemVolumeUi.active
+                                if (endpoint == null || param.args.size != 2) return
+                                val handled =
+                                    endpoint.handleIconAction(param.args[0], param.args[1])
+                                if (handled != null) param.setResult(handled)
+                            }
 
-                        override fun afterHookedMethod(param: MethodHookParam) {
-                            val endpoint = SystemVolumeUi.active
-                            if (endpoint != null && !param.hasThrowable())
-                                param.setResult(endpoint.enableIconState(param.getResult()))
-                        }
-                    },
-                )
+                            override fun afterHookedMethod(param: MethodHookParam) {
+                                val endpoint = SystemVolumeUi.active
+                                if (endpoint != null && !param.hasThrowable())
+                                    param.setResult(endpoint.enableIconState(param.getResult()))
+                            }
+                        },
+                    )
+                if (reducerHooks.isNotEmpty()) Hooks.deoptimizeClassesSync(reducer)
                 Log.i("HomePodBridgeUi", "Volume reducer integration loaded")
             }
         } catch (error: Throwable) {

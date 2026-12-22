@@ -6,6 +6,7 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        maven { url 'https://raw.githubusercontent.com/Android-Mods-Tools/xposed-runtime-kit/maven' }
     }
 }
 rootProject.name = 'HomePodBridge'

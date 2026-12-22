@@ -13,6 +13,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
+import dev.ryuya.xposedkit.AutoDeoptSession
 import net.ryuya_dev.homepodbridge.hook.HookCallback
 import net.ryuya_dev.homepodbridge.hook.HookCallback.MethodHookParam
 import net.ryuya_dev.homepodbridge.hook.Hooks
@@ -40,6 +41,7 @@ class VectorModule : XposedModule() {
     private var hostLoader: ClassLoader? = null
     private var registration: BridgeRegistration? = null
     private var crashGuard: SystemUiCrashGuard? = null
+    @Volatile private var deoptSession: AutoDeoptSession? = null
     private var volumePrepared = false
     private var recoveryState: Array<*>? = null
 
@@ -77,11 +79,13 @@ class VectorModule : XposedModule() {
                     hostLoader = loader
                     // CrashGuard で抑止中でないことを確認した上で SystemUI フックを登録する。
                     crashGuard = SystemUiCrashGuard.open(context, main) {
+                        val session = startDeoptSession(loader)
                         installRouteHooks(loader)
                         firstUnlock.run(context) {
                             SystemRouteTransfer.context = context
                             DexSymbols.whenPrepared(context) {
                                 SystemVolumeUi.install(loader)
+                                session.scheduleCallGraph(context)
                                 volumePrepared = true
                             }
                             runCatching {
@@ -113,6 +117,7 @@ class VectorModule : XposedModule() {
                             return@run false
                         }
                 param.setSavedInstanceState(fallback)
+                retireDeoptSession()
                 guard?.retire()
                 crashGuard = null
                 DexSymbols.detachObserver()
@@ -125,6 +130,7 @@ class VectorModule : XposedModule() {
                         param.setSavedInstanceState(arrayOf(host, hostLoader))
                     }
                 }) return@run false
+            retireDeoptSession()
             // ホットリロード時は旧 healthy() タイマーを確実に解除してから終了する。
             guard?.retire()
             crashGuard = null
@@ -152,8 +158,11 @@ class VectorModule : XposedModule() {
                     if (recoveryState !== state) return@whenPrepared
                     runCatching {
                         val loader = context.classLoader
+                        val session = startDeoptSession(loader)
                         installRouteHooks(loader)
                         SystemVolumeUi.install(loader)
+                        // 抑止状態からの再読み込みでも、初回ロック解除まではコードキャッシュに触れない。
+                        firstUnlock.run(context) { session.scheduleCallGraph(context) }
                         volumePrepared = true
                         SystemRouteTransfer.context = context
                         startRegistration(
@@ -170,6 +179,28 @@ class VectorModule : XposedModule() {
             }
             true
         }) { "SystemUI main thread was unavailable" }
+    }
+
+    private fun startDeoptSession(loader: ClassLoader): AutoDeoptSession {
+        deoptSession?.retire()
+        val session =
+            AutoDeoptSession(
+                module = this,
+                loader = loader,
+                moduleInfo = runCatching { moduleApplicationInfo }.getOrNull(),
+                moduleVersion = BuildConfig.VERSION_CODE,
+                feature = "systemui_hooks",
+                logTag = "HomePodBridge",
+            )
+        deoptSession = session
+        Hooks.attachDeoptSession(session)
+        return session
+    }
+
+    private fun retireDeoptSession() {
+        deoptSession?.retire()
+        deoptSession = null
+        Hooks.attachDeoptSession(null)
     }
 
     private fun startRegistration(
@@ -239,6 +270,8 @@ class VectorModule : XposedModule() {
             }
         Hooks.hookAllMethods(manager, "getAvailableRoutes", includeBridge)
         Hooks.hookAllMethods(manager, "getTransferableRoutes", includeBridge)
+        Hooks.deoptimizeClassesSync(manager)
+        if (proxy != null) Hooks.deoptimizeClassesSync(proxy)
     }
 
     private class BridgeRegistration(
