@@ -8,6 +8,7 @@ import android.os.Process
 import java.io.IOException
 import java.io.PrintWriter
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.ArrayList
 import java.util.Collections
 import java.util.concurrent.Executors
@@ -17,7 +18,7 @@ import java.util.function.Consumer
 import kotlin.jvm.JvmStatic
 import kotlin.jvm.Synchronized
 
-/* Bounded diagnostics using the normal owned capture path, without a sender or source playback. */
+/* 通常の取り込み経路を使い、送信や再生を行わずに時間を限定して診断する。 */
 object CaptureProbe {
     private var running: Boolean = false
     private var status: String = "Not requested"
@@ -126,7 +127,12 @@ object CaptureProbe {
             AutoCloseInputStream(descriptor).use { stream ->
                 try {
                     val pipe = PcmPipe(stream.getChannel(), input.timed)
-                    val pcm = ByteBuffer.allocateDirect(settings!!.samplesPerRead() * 2)
+                    val pcmCapacity =
+                        PcmResampler.fallbackReceiveCapacityBytes(
+                            settings.effectiveBlockMs(),
+                            settings.samplesPerRead() * 2,
+                        )
+                    val pcm = ByteBuffer.allocateDirect(pcmCapacity).order(ByteOrder.LITTLE_ENDIAN)
                     while (System.nanoTime() - begin < TimeUnit.SECONDS.toNanos(11)) {
                         val count = pipe.read(pcm)
                         if (count < 0) break

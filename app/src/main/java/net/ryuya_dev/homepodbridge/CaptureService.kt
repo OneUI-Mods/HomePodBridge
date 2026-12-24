@@ -556,10 +556,21 @@ class CaptureService : Service() {
             if (startingPacketFrames != settings!!.packetFramesForBackend(dedicatedHal))
                 startSender(receiver, settings!!, dedicatedHal, networkSettings!!)
             NativeSender.inputReady()
+            val basePcmBytes = settings.samplesPerRead() * 2
             val pcmCapacity =
-                if (recorderResampler != null && recorderRawPcm != null)
-                    max(settings!!.samplesPerRead() * 2, recorderResampler.maxOutputBytes(recorderRawPcm.capacity()))
-                else settings!!.samplesPerRead() * 2
+                when {
+                    recorderResampler != null && recorderRawPcm != null ->
+                        max(
+                            basePcmBytes,
+                            recorderResampler.maxOutputBytes(recorderRawPcm.capacity()),
+                        )
+                    systemMode && !dedicatedHal ->
+                        PcmResampler.fallbackReceiveCapacityBytes(
+                            settings.effectiveBlockMs(),
+                            basePcmBytes,
+                        )
+                    else -> basePcmBytes
+                }
             val pcm = ByteBuffer.allocateDirect(pcmCapacity).order(ByteOrder.LITTLE_ENDIAN)
             val deadline: Long = System.nanoTime() + 20000000000L
             var nextTiming: Long = 0
@@ -618,7 +629,7 @@ class CaptureService : Service() {
                                     NativeSender.instanceId(),
                                 )
                         } catch (_: RuntimeException) {
-                            /* Metadata is optional; keep audio alive. */
+                            /* メタデータを取得できなくても音声の送信を続ける。 */
                         }
                     }
                     main.post(
@@ -1020,7 +1031,7 @@ class CaptureService : Service() {
         // アイドル時にスレッドを自動解放しつつ直列実行を維持する
         private val worker: ExecutorService = BackgroundExecutors.serial("HomePodStream")
         private val devicePaths: ExecutorService = BackgroundExecutors.serial("HomePodDevicePath")
-        // The shared worker must not open another path after an unconfirmed dedicated close.
+        // 専用経路の終了を確認できない場合、共有ワーカーで別の経路を開かない。
         @Volatile private var halCleanupUnconfirmed: Boolean = false
 
         @JvmStatic

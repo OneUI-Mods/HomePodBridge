@@ -3,6 +3,7 @@ package net.ryuya_dev.homepodbridge
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.ceil
+import kotlin.math.max
 
 /**
  * ステレオ 16-bit PCM (リトルエンディアン) を任意のサンプルレートから 44100 Hz へ変換する
@@ -110,5 +111,13 @@ internal class PcmResampler(
         const val TARGET_RATE: Int = 44100
         const val FALLBACK_RATE: Int = 48000
         private const val FRAME_BYTES: Int = 4
+
+        /** 48000 Hz フォールバック時のリサンプリング最大出力を考慮した受信 PCM バッファ容量（バイト）を返す。 */
+        fun fallbackReceiveCapacityBytes(blockMs: Int, baseBytes: Int): Int {
+            val fallbackInputBytes = max(1, FALLBACK_RATE * blockMs / 1000) * FRAME_BYTES
+            val resampledMaxBytes =
+                PcmResampler(FALLBACK_RATE, TARGET_RATE).maxOutputBytes(fallbackInputBytes)
+            return max(baseBytes, resampledMaxBytes)
+        }
     }
 }

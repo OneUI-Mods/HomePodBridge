@@ -49,7 +49,7 @@ HomePod Bridge works on Galaxy (One UI) and AOSP-based Android devices from othe
 
 ## Setup
 
-For either mode, first install the signed release APK for the latest stable version (`v0.2.32`) from [OneUI Mods Manager](https://github.com/OneUI-Mods/OneUIModsManager) or [GitHub Releases](https://github.com/OneUI-Mods/HomePodBridge/releases/latest).
+For either mode, first install the signed release APK for the latest stable version (`v0.2.34`) from [OneUI Mods Manager](https://github.com/OneUI-Mods/OneUIModsManager) or [GitHub Releases](https://github.com/OneUI-Mods/HomePodBridge/releases/latest).
 
 ### System Integration Mode (Recommended, Android 15–17)
 

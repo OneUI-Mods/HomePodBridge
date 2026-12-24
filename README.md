@@ -49,7 +49,7 @@ Galaxy（One UI）に加えて、AOSP ベースの他社 Android 端末（arrows
 
 ## 導入手順
 
-どちらのモードでも、まず [OneUI Mods Manager](https://github.com/OneUI-Mods/OneUIModsManager) または [GitHub Releases](https://github.com/OneUI-Mods/HomePodBridge/releases/latest) から最新安定版（`v0.2.32`）の署名済み release APK をインストールします。
+どちらのモードでも、まず [OneUI Mods Manager](https://github.com/OneUI-Mods/OneUIModsManager) または [GitHub Releases](https://github.com/OneUI-Mods/HomePodBridge/releases/latest) から最新安定版（`v0.2.34`）の署名済み release APK をインストールします。
 
 ### システム連携モード（推奨・Android 15〜17）
 

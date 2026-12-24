@@ -1,16 +1,69 @@
 package net.ryuya_dev.homepodbridge
 
+import java.io.ByteArrayInputStream
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.channels.Channels
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.sin
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** [PcmResampler] の 48000 Hz → 44100 Hz 変換精度とブロック境界連続性を検証する。 */
 class PcmResamplerTest {
+    @Test
+    fun timedPipeReceivesEveryResampledBlockIncludingFractionalFrameCarry() {
+        for (blockMs in listOf(2, 3, 7)) {
+            val settings = StreamSettings(false, 150, blockMs, 1500)
+            val baseBytes = settings.samplesPerRead() * 2
+            val capacity = PcmResampler.fallbackReceiveCapacityBytes(blockMs, baseBytes)
+            val resampler = PcmResampler(48000, 44100)
+            val input = ByteBuffer.allocateDirect(48000 * blockMs / 1000 * 4)
+            val output = ByteBuffer.allocateDirect(resampler.maxOutputBytes(input.capacity()))
+            assertEquals(output.capacity(), capacity)
+            assertEquals(4096, PcmResampler.fallbackReceiveCapacityBytes(blockMs, 4096))
+
+            val blockCount = 128
+            val records = ByteBuffer.allocate(blockCount * (16 + output.capacity()))
+            val lengths =
+                IntArray(blockCount) { index ->
+                    val written = resampler.process(input, input.capacity(), output)
+                    records.putInt(PcmPipe.MAGIC).putInt(written).putLong(index + 1L).put(output)
+                    written
+                }
+
+            fun openPipe(): PcmPipe {
+                val stream = ByteArrayInputStream(records.array(), 0, records.position())
+                return PcmPipe(Channels.newChannel(stream), timed = true)
+            }
+
+            // 端数が繰り上がったブロックを従来の固定容量では受信できないことも確認する。
+            val firstLarge = lengths.indexOfFirst { it > baseBytes }
+            assertTrue(firstLarge >= 0)
+            if (blockMs == 2) {
+                assertEquals(352, baseBytes)
+                assertEquals(356, lengths[firstLarge])
+                val oldPipe = openPipe()
+                val fixed = ByteBuffer.allocateDirect(baseBytes)
+                repeat(firstLarge) { assertEquals(lengths[it], oldPipe.read(fixed)) }
+                val error = assertThrows(IOException::class.java) { oldPipe.read(fixed) }
+                assertEquals("Invalid PCM block length", error.message)
+            }
+
+            val pipe = openPipe()
+            val pcm = ByteBuffer.allocateDirect(capacity).order(ByteOrder.LITTLE_ENDIAN)
+            for (length in lengths) {
+                assertEquals(length, pipe.read(pcm))
+                assertEquals(length, pcm.remaining())
+            }
+            assertEquals(-1, pipe.read(pcm))
+        }
+    }
+
     @Test
     fun fortyEightToFortyFourPointOneProducesExpectedFrameRatio() {
         val resampler = PcmResampler(48000, 44100)

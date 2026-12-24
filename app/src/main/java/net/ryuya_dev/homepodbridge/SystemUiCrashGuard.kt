@@ -2,21 +2,19 @@ package net.ryuya_dev.homepodbridge
 
 import android.app.ActivityManager
 import android.app.ApplicationExitInfo
-import android.content.BroadcastReceiver
 import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Process
 import android.os.SystemClock
-import android.os.UserManager
 import android.provider.Settings.Global
 import android.util.AtomicFile
+import dev.ryuya.xposedkit.CancelHandle
 import dev.ryuya.xposedkit.CrashGuardPolicy
 import dev.ryuya.xposedkit.CrashGuardState
+import dev.ryuya.xposedkit.UnlockGate
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -300,7 +298,7 @@ internal class SystemUiCrashGuard private constructor(
     private val worker =
         BackgroundExecutors.serial("HomePodGuard", daemon = true, idleMillis = 10_000L)
     private var state = SystemUiCrashGuardState()
-    private var unlockReceiver: BroadcastReceiver? = null
+    private var unlockCancel: CancelHandle? = null
     private var healthyRunnable: Runnable? = null
     @Volatile private var retired: Boolean = false
     private var hostVersion: Long = 0L
@@ -328,7 +326,7 @@ internal class SystemUiCrashGuard private constructor(
         if (pendingTimer != null) {
             mainHandler.removeCallbacks(pendingTimer)
         }
-        unregisterUnlockReceiver()
+        cancelUnlockWait()
         worker.shutdown()
     }
 
@@ -509,45 +507,26 @@ internal class SystemUiCrashGuard private constructor(
 
     private fun runAfterUnlock(action: () -> Unit) {
         if (retired) return
-        val unlocked =
-            context.getSystemService(UserManager::class.java)?.isUserUnlocked == true
-        if (unlocked) {
-            action()
-            return
-        }
-        val receiver =
-            object : BroadcastReceiver() {
-                private var handled = false
+        val handle =
+            runCatching { UnlockGate.whenUnlocked(context) { if (!retired) action() } }.getOrNull()
+                ?: return
+        if (handle === CancelHandle.NO_OP) return
 
-                override fun onReceive(receiverContext: Context?, intent: Intent?) {
-                    if (handled) return
-                    handled = true
-                    unregisterUnlockReceiver()
-                    if (!retired) action()
+        // 登録中に退役した場合や別の待機が先に登録された場合は、ロックの外で解除する。
+        val cancelNow =
+            synchronized(stateLock) {
+                if (retired || unlockCancel != null) true
+                else {
+                    unlockCancel = handle
+                    false
                 }
             }
-        synchronized(stateLock) {
-            if (retired || unlockReceiver != null) return
-            unlockReceiver = receiver
-        }
-        runCatching {
-            context.registerReceiver(
-                receiver,
-                IntentFilter(Intent.ACTION_USER_UNLOCKED),
-                Context.RECEIVER_NOT_EXPORTED,
-            )
-        }.onFailure {
-            synchronized(stateLock) {
-                if (unlockReceiver === receiver) unlockReceiver = null
-            }
-        }
+        if (cancelNow) runCatching { handle.cancel() }
     }
 
-    private fun unregisterUnlockReceiver() {
-        val receiver = synchronized(stateLock) {
-            unlockReceiver.also { unlockReceiver = null }
-        } ?: return
-        runCatching { context.unregisterReceiver(receiver) }
+    private fun cancelUnlockWait() {
+        val handle = synchronized(stateLock) { unlockCancel.also { unlockCancel = null } } ?: return
+        runCatching { handle.cancel() }
     }
 
     private fun crashCount(): Int = synchronized(stateLock) { state.crashes.size }

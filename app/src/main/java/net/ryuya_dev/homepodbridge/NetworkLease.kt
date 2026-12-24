@@ -11,7 +11,8 @@ import android.os.PowerManager
 import android.util.Log
 import java.io.IOException
 import java.util.concurrent.ExecutionException
-import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executor
+import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
@@ -20,12 +21,34 @@ import kotlin.jvm.JvmStatic
 
 /* セッション単位の Wi-Fi 低遅延リース。非 root は WifiLock、root 環境では画面オフ・背面再生中も強制低遅延モードを維持し、スリープ＋無音時のみ省電力へ一時解放する。 */
 class NetworkLease
-@JvmOverloads
-constructor(
-    context: Context,
+internal constructor(
     requested: Boolean,
-    allowRootForceLowLatency: Boolean = false,
+    allowRootForceLowLatency: Boolean,
+    onWifi: () -> Boolean,
+    createWifiLock: () -> WifiLock?,
+    private val acquireRootLowLatency: () -> Boolean,
+    private val releaseRootLowLatency: () -> Unit,
+    private val controlExecutor: Executor,
 ) : AutoCloseable {
+    @JvmOverloads
+    constructor(
+        context: Context,
+        requested: Boolean,
+        allowRootForceLowLatency: Boolean = false,
+    ) : this(
+        requested = requested,
+        allowRootForceLowLatency = allowRootForceLowLatency,
+        onWifi = { NetworkLease.onWifi(context) },
+        createWifiLock = {
+            context.applicationContext
+                .getSystemService(WifiManager::class.java)
+                ?.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "HomePodBridge:audio")
+        },
+        acquireRootLowLatency = Companion::acquireSystemLowLatency,
+        releaseRootLowLatency = Companion::releaseSystemLowLatency,
+        controlExecutor = wifiControlExecutor,
+    )
+
     private var lock: WifiLock? = null
     private var unavailable: Int = 0
     private var rootLowLatencyAllowed: Boolean = false
@@ -34,47 +57,36 @@ constructor(
     private val suspendedForIdle = AtomicBoolean(false)
 
     init {
-        initialize(context, requested, allowRootForceLowLatency)
+        initialize(requested, allowRootForceLowLatency, onWifi, createWifiLock)
     }
 
     private fun initialize(
-        context: Context,
         requested: Boolean,
         allowRootForceLowLatency: Boolean,
+        onWifi: () -> Boolean,
+        createWifiLock: () -> WifiLock?,
     ) {
         if (!requested) return
-        if (!NetworkLease.onWifi(context)) {
+        if (!onWifi()) {
             unavailable = 3
             return
         }
         try {
-            val wifi =
-                context
-                    .getApplicationContext()
-                    .getSystemService<WifiManager?>(WifiManager::class.java)
-            if (wifi != null) {
-                lock =
-                    wifi.createWifiLock(
-                        WifiManager.WIFI_MODE_FULL_LOW_LATENCY,
-                        "HomePodBridge:audio",
-                    )
-                lock!!.setReferenceCounted(false)
-                lock!!.acquire()
-            }
+            lock = createWifiLock()
+            lock?.setReferenceCounted(false)
+            lock?.acquire()
         } catch (denied: SecurityException) {
-            close()
+            releaseWifiLock()
             unavailable = 4
         } catch (unsupported: RuntimeException) {
-            close()
+            releaseWifiLock()
             unavailable = 5
         }
         // Android の標準 WifiLock は前面かつ画面点灯中のみ有効のため、root 環境では
         // 背面再生・画面オフ中も Wi-Fi 省電力スリープ／オフチャネルスキャンを抑止する。
-        if (allowRootForceLowLatency && unavailable != 3) {
-            if (acquireSystemLowLatency()) {
-                rootLowLatencyAllowed = true
-                forcedActive.set(true)
-            }
+        if (allowRootForceLowLatency && acquireRootLowLatency()) {
+            rootLowLatencyAllowed = true
+            forcedActive.set(true)
         }
     }
 
@@ -85,18 +97,18 @@ constructor(
     fun setLowLatencySuspended(suspended: Boolean) {
         if (!rootLowLatencyAllowed || closed.get()) return
         if (suspendedForIdle.getAndSet(suspended) == suspended) return
-        wifiControlExecutor.execute {
+        controlExecutor.execute {
             if (closed.get()) return@execute
             val wantActive = !suspendedForIdle.get()
             if (wantActive) {
                 if (forcedActive.compareAndSet(false, true)) {
-                    if (!acquireSystemLowLatency()) {
+                    if (!acquireRootLowLatency()) {
                         forcedActive.set(false)
                     }
                 }
             } else {
                 if (forcedActive.compareAndSet(true, false)) {
-                    releaseSystemLowLatency()
+                    releaseRootLowLatency()
                 }
             }
         }
@@ -121,22 +133,25 @@ constructor(
         return if (eligible) 2 else 1
     }
 
-    override fun close() {
-        closed.set(true)
-        val current: WifiLock? = lock
+    private fun releaseWifiLock() {
+        val current = lock ?: return
         lock = null
-        if (current != null && current.isHeld()) {
-            try {
-                current.release()
-            } catch (ignored: RuntimeException) {}
-        }
+        try {
+            if (current.isHeld) current.release()
+        } catch (_: RuntimeException) {}
+    }
+
+    override fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        releaseWifiLock()
         if (rootLowLatencyAllowed || forcedActive.get()) {
             val future =
-                wifiControlExecutor.submit {
+                FutureTask<Unit> {
                     if (forcedActive.compareAndSet(true, false)) {
-                        releaseSystemLowLatency()
+                        releaseRootLowLatency()
                     }
                 }
+            controlExecutor.execute(future)
             try {
                 future.get(ROOT_CMD_TIMEOUT_MS + 500L, TimeUnit.MILLISECONDS)
             } catch (_: InterruptedException) {
@@ -150,8 +165,7 @@ constructor(
     companion object {
         private const val TAG = "HomePodBridge"
         private const val ROOT_CMD_TIMEOUT_MS = 1500L
-        private val wifiControlExecutor: ExecutorService =
-            BackgroundExecutors.serial("HomePodWifiLease")
+        private val wifiControlExecutor: Executor = BackgroundExecutors.serial("HomePodWifiLease")
         private val forceLock = Any()
         private var forcedActiveCount: Int = 0
 

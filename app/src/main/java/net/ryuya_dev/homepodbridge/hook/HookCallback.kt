@@ -3,7 +3,7 @@ package net.ryuya_dev.homepodbridge.hook
 import io.github.libxposed.api.XposedInterface
 import java.lang.reflect.Executable
 
-/** Before/after callbacks with the same failure isolation as the Java adapter. */
+/** Java アダプターと同様に、フックの前処理と後処理の例外を個別に扱う。 */
 abstract class HookCallback {
     @Throws(Throwable::class) protected open fun beforeHookedMethod(param: MethodHookParam) {}
 
@@ -16,6 +16,7 @@ abstract class HookCallback {
         @kotlin.jvm.JvmField internal var result: Any? = null
         @kotlin.jvm.JvmField internal var throwable: Throwable? = null
         @kotlin.jvm.JvmField internal var skip = false
+
         fun getResult(): Any? = result
 
         fun getThrowable(): Throwable? = throwable
@@ -33,8 +34,6 @@ abstract class HookCallback {
             result = null
             skip = true
         }
-
-
     }
 
     @Throws(Throwable::class)
@@ -73,7 +72,7 @@ abstract class HookCallback {
         return param.result
     }
 
-    class Unhook(private val handle: XposedInterface.HookHandle) {
+    class Unhook(internal val handle: XposedInterface.HookHandle) {
         fun unhook() {
             handle.unhook()
         }

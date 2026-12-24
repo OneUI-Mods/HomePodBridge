@@ -14,27 +14,29 @@ import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
 import dev.ryuya.xposedkit.AutoDeoptSession
-import net.ryuya_dev.homepodbridge.hook.HookCallback
-import net.ryuya_dev.homepodbridge.hook.HookCallback.MethodHookParam
-import net.ryuya_dev.homepodbridge.hook.Hooks
-import net.ryuya_dev.homepodbridge.hook.Reflect
-import net.ryuya_dev.homepodbridge.compat.DexRuntimeCache
-import net.ryuya_dev.homepodbridge.compat.DexSymbols
-import net.ryuya_dev.homepodbridge.startup.FirstUnlockGate
+import dev.ryuya.xposedkit.PendingOldHooks
+import dev.ryuya.xposedkit.ProcessGuards
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface.HotReloadedParam
 import io.github.libxposed.api.XposedModuleInterface.HotReloadingParam
 import io.github.libxposed.api.XposedModuleInterface.ModuleLoadedParam
 import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.ArrayList
 import java.util.LinkedHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.jvm.JvmStatic
-import kotlin.math.log
+import net.ryuya_dev.homepodbridge.compat.DexRuntimeCache
+import net.ryuya_dev.homepodbridge.compat.DexSymbols
+import net.ryuya_dev.homepodbridge.hook.HookCallback
+import net.ryuya_dev.homepodbridge.hook.HookCallback.MethodHookParam
+import net.ryuya_dev.homepodbridge.hook.Hooks
+import net.ryuya_dev.homepodbridge.hook.Reflect
+import net.ryuya_dev.homepodbridge.startup.FirstUnlockGate
 
-/** Publishes Bridge-owned routes inside the scoped SystemUI process. */
+/** 対象の SystemUI プロセス内でブリッジ所有の経路を公開する。 */
 class VectorModule : XposedModule() {
     private val firstUnlock = FirstUnlockGate()
+    private val pendingOldHooks = PendingOldHooks(onError = Hooks::log)
     private val main = Handler(Looper.getMainLooper())
     private var processName: String? = null
     private var host: Context? = null
@@ -57,8 +59,15 @@ class VectorModule : XposedModule() {
 
     override fun onPackageReady(param: PackageReadyParam) {
         if (!param.isFirstPackage) return
-        if (!RootConnector.supportedOnPlatform || param.packageName != SYSTEM_UI ||
-            processName != SYSTEM_UI
+        if (
+            !RootConnector.supportedOnPlatform ||
+                param.packageName != SYSTEM_UI ||
+                !ProcessGuards.isEligibleAppProcess(
+                    packageName = SYSTEM_UI,
+                    processName = processName,
+                    isFirstPackage = param.isFirstPackage,
+                    requireMainProcess = true,
+                )
         ) {
             // 対象外の補助プロセス（:screenshot等）はデタッチし、ホットリロード拒否によるDEXリークを防ぐ。
             detach()
@@ -117,68 +126,84 @@ class VectorModule : XposedModule() {
                             return@run false
                         }
                 param.setSavedInstanceState(fallback)
-                retireDeoptSession()
-                guard?.retire()
-                crashGuard = null
-                DexSymbols.detachObserver()
-                recoveryState = null
-                return@run true
+            } else {
+                if (!volumePrepared || current.registering.get()) return@run false
+                val accepted = Hooks.tryRetire {
+                    SystemRouteTransfer.readyForHotReload() &&
+                        current.bridge.tryRetire {
+                            param.setSavedInstanceState(arrayOf(host, hostLoader))
+                        }
+                }
+                if (!accepted) return@run false
             }
-            if (!volumePrepared || current.registering.get()) return@run false
-            if (!Hooks.tryRetire {
-                    SystemRouteTransfer.readyForHotReload() && current.bridge.tryRetire {
-                        param.setSavedInstanceState(arrayOf(host, hostLoader))
-                    }
-                }) return@run false
+
+            // 通常時も復旧待ちのときも、退役が確定してから旧世代の待機とフックを解除する。
+            firstUnlock.cancel()
+            pendingOldHooks.unhookAll()
             retireDeoptSession()
-            // ホットリロード時は旧 healthy() タイマーを確実に解除してから終了する。
             guard?.retire()
             crashGuard = null
-            current.close()
-            registration = null
-            SystemRouteTransfer.context = null
+            if (current != null) {
+                current.close()
+                registration = null
+                SystemRouteTransfer.context = null
+            }
             DexSymbols.detachObserver()
+            recoveryState = null
             true
         }
     }
 
     override fun onHotReloaded(param: HotReloadedParam) {
+        pendingOldHooks.track(param.oldHookHandles)
         check(RootConnector.supportedOnPlatform)
         val state = requireNotNull(param.savedInstanceState as? Array<*>)
         val context = requireNotNull(state.getOrNull(0) as? Context)
         check(context.packageName == SYSTEM_UI && param.processName == SYSTEM_UI)
         onModuleLoaded(param)
-        check(MainThreadReload.run(main) {
-            host = context
-            hostLoader = context.classLoader
-            recoveryState = state
-            param.oldHookHandles.forEach { it.unhook() }
-            crashGuard = SystemUiCrashGuard.open(context, main) {
-                DexSymbols.whenPrepared(context, requireProof = true) {
-                    if (recoveryState !== state) return@whenPrepared
-                    runCatching {
-                        val loader = context.classLoader
-                        val session = startDeoptSession(loader)
-                        installRouteHooks(loader)
-                        SystemVolumeUi.install(loader)
-                        // 抑止状態からの再読み込みでも、初回ロック解除まではコードキャッシュに触れない。
-                        firstUnlock.run(context) { session.scheduleCallGraph(context) }
-                        volumePrepared = true
-                        SystemRouteTransfer.context = context
-                        startRegistration(
-                            context,
-                            loader,
-                            SystemAudioBridge(context, moduleApplicationInfo.sourceDir),
-                        ) {
-                            Hooks.log("ONEUI_MODS_HOT_RELOAD package=${BuildConfig.APPLICATION_ID} " +
-                                "version=${BuildConfig.VERSION_CODE} pid=${Process.myPid()}")
+        val dispatched =
+            MainThreadReload.run(main) {
+                host = context
+                hostLoader = context.classLoader
+                recoveryState = state
+                crashGuard =
+                    SystemUiCrashGuard.open(context, main) {
+                        DexSymbols.whenPrepared(context, requireProof = true) {
+                            if (recoveryState !== state) {
+                                pendingOldHooks.unhookAll()
+                                return@whenPrepared
+                            }
+                            pendingOldHooks.unhookAfter {
+                                runCatching { installAfterReload(context) }.onFailure(Hooks::log)
+                            }
                         }
-                        recoveryState = null
-                    }.onFailure { error -> Hooks.log(error) }
-                }
+                    }
+                if (crashGuard?.isBlocked() == true) pendingOldHooks.unhookAll()
+                true
             }
-            true
-        }) { "SystemUI main thread was unavailable" }
+        check(dispatched) { "SystemUI main thread was unavailable" }
+    }
+
+    private fun installAfterReload(context: Context) {
+        val loader = context.classLoader
+        val session = startDeoptSession(loader)
+        installRouteHooks(loader)
+        SystemVolumeUi.install(loader)
+        // 抑止状態からの再読み込みでも、初回ロック解除まではコードキャッシュに触れない。
+        firstUnlock.run(context) { session.scheduleCallGraph(context) }
+        volumePrepared = true
+        SystemRouteTransfer.context = context
+        startRegistration(
+            context,
+            loader,
+            SystemAudioBridge(context, moduleApplicationInfo.sourceDir),
+        ) {
+            Hooks.log(
+                "ONEUI_MODS_HOT_RELOAD package=${BuildConfig.APPLICATION_ID} " +
+                    "version=${BuildConfig.VERSION_CODE} pid=${Process.myPid()}",
+            )
+        }
+        recoveryState = null
     }
 
     private fun startDeoptSession(loader: ClassLoader): AutoDeoptSession {
@@ -264,7 +289,7 @@ class VectorModule : XposedModule() {
                         }
                         if (appended) param.setResult(ArrayList<MediaRoute2Info?>(merged.values))
                     } catch (ignored: Throwable) {
-                        // ROM signatures may change. Preserve the original result on failure.
+                        // ROM によってシグネチャが異なるため、失敗時は元の結果を維持する。
                     }
                 }
             }
