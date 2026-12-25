@@ -450,12 +450,12 @@
     "project": "https://kotlinlang.org/"
   },
   {
-    "coordinate": "org.jetbrains.kotlin:kotlin-stdlib:2.4.21",
+    "coordinate": "org.jetbrains.kotlin:kotlin-stdlib:2.5.0",
     "license": "Apache-2.0",
     "declaredLicense": "The Apache License, Version 2.0",
     "licenseUrl": "http://www.apache.org/licenses/LICENSE-2.0.txt",
-    "pom": "https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/2.4.21/kotlin-stdlib-2.4.21.pom",
-    "licensePom": "https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/2.4.21/kotlin-stdlib-2.4.21.pom",
+    "pom": "https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/2.5.0/kotlin-stdlib-2.5.0.pom",
+    "licensePom": "https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/2.5.0/kotlin-stdlib-2.5.0.pom",
     "project": "https://kotlinlang.org/"
   },
   {
@@ -495,12 +495,12 @@
     "project": "http://jspecify.org/"
   },
   {
-    "coordinate": "org.luckypray:dexkit:2.3.0",
+    "coordinate": "org.luckypray:dexkit:2.3.1",
     "license": "LGPL-3.0-or-later AND Apache-2.0",
     "declaredLicense": "LGPL-3.0-or-later AND Apache-2.0",
-    "licenseUrl": "https://github.com/LuckyPray/DexKit/tree/2.3.0",
-    "licensePom": "https://repo.maven.apache.org/maven2/org/luckypray/dexkit/2.3.0/dexkit-2.3.0.pom",
-    "project": "https://github.com/LuckyPray/DexKit/tree/2.3.0"
+    "licenseUrl": "https://github.com/LuckyPray/DexKit/tree/2.3.1",
+    "licensePom": "https://repo.maven.apache.org/maven2/org/luckypray/dexkit/2.3.1/dexkit-2.3.1.pom",
+    "project": "https://github.com/LuckyPray/DexKit/tree/2.3.1"
   },
   {
     "coordinate": "com.google.flatbuffers:flatbuffers-java:23.5.26",
@@ -517,5 +517,14 @@
     "licenseUrl": "https://github.com/RikkaW/libcxx-prefab",
     "licensePom": "https://repo.maven.apache.org/maven2/dev/rikka/ndk/thirdparty/cxx/1.2.0/cxx-1.2.0.pom",
     "project": "https://github.com/RikkaW/libcxx-prefab"
+  },
+  {
+    "coordinate": "dev.ryuya.xposedkit:xposed-runtime-kit:0.2.2",
+    "license": "MIT",
+    "declaredLicense": "MIT License",
+    "licenseUrl": "https://github.com/Android-Mods-Tools/xposed-runtime-kit/blob/main/LICENSE",
+    "pom": "https://raw.githubusercontent.com/Android-Mods-Tools/xposed-runtime-kit/maven/dev/ryuya/xposedkit/xposed-runtime-kit/0.2.2/xposed-runtime-kit-0.2.2.pom",
+    "licensePom": "https://raw.githubusercontent.com/Android-Mods-Tools/xposed-runtime-kit/maven/dev/ryuya/xposedkit/xposed-runtime-kit/0.2.2/xposed-runtime-kit-0.2.2.pom",
+    "project": "https://github.com/Android-Mods-Tools/xposed-runtime-kit"
   }
 ]

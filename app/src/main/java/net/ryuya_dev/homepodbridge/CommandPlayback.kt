@@ -10,12 +10,30 @@ import java.util.List
 import java.util.function.Consumer
 import kotlin.jvm.JvmOverloads
 
-/* Bounded zero-input check through the production capture/sender; never starts a music app. */
+/** 準備ワーカーからメインへ戻った時点で、停止済みの開始要求を破棄する。 */
+internal class PlaybackRequests {
+    private var generation = 0L
+
+    fun reserve(): Long = ++generation
+
+    fun cancel() {
+        generation++
+    }
+
+    fun startIfCurrent(token: Long, action: () -> Unit) {
+        if (token != generation) return
+        generation++
+        action()
+    }
+}
+
+/** 通常の送信経路を使う時間制限付きの診断。 */
 class CommandPlayback(context: Context, status: Consumer<String?>) : AutoCloseable {
     private val context: Context
     private val status: Consumer<String?>
     private val main: Handler = Handler(Looper.getMainLooper())
     private var discovery: Discovery? = null
+    internal val requests = PlaybackRequests()
     private var epoch: Long = 0
     private var ownedService: CaptureService? = null
     private var ownedLifetime: IBinder? = null
@@ -92,12 +110,13 @@ class CommandPlayback(context: Context, status: Consumer<String?>) : AutoCloseab
                         BridgeState.publish()
                         try {
                             context.startForegroundService(
-                                Intent(context, CaptureService::class.java).putExtra("system", true)
+                                Intent(context, CaptureService::class.java)
+                                    .putExtra("system", true),
                             )
                             waitForService(receiver, token, SystemClock.elapsedRealtime() + 3000)
                         } catch (error: RuntimeException) {
                             status.accept(
-                                "Transfer start unavailable: " + error.javaClass.getSimpleName()
+                                "Transfer start unavailable: " + error.javaClass.getSimpleName(),
                             )
                             close()
                         }
@@ -133,7 +152,7 @@ class CommandPlayback(context: Context, status: Consumer<String?>) : AutoCloseab
                 if (token == epoch)
                     status.accept(
                         if (success) "Zero-input transfer connected at initial mute"
-                        else "Zero-input transfer failed"
+                        else "Zero-input transfer failed",
                     )
             }
             if (normal) service.select(receiver!!, BridgeState.MUSIC, finished)
@@ -153,6 +172,7 @@ class CommandPlayback(context: Context, status: Consumer<String?>) : AutoCloseab
     }
 
     override fun close() {
+        requests.cancel()
         ++epoch
         if (acoustic != null) {
             val closing: AcousticProbe? = acoustic

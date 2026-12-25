@@ -40,6 +40,7 @@
 // here are identical to the Qt version's; only the plumbing changed.
 
 #include "raop_sender.h"
+#include "raop_time.h"
 
 #include "airplay_crypto.h"
 #include "raop_creds.h"
@@ -107,7 +108,7 @@ struct RaopAp2State {
 namespace {
 
 constexpr int      kMaximumFramesPerPacket = 352; // negotiated ALAC maximum; AP1 remains fixed
-constexpr uint32_t kRaopRate        = 44100;        // RAOP fixed
+constexpr uint32_t kRaopRate        = raop_time::rate;
 constexpr int      kChannels        = 2;
 
 constexpr int      kBacklogSize     = 1024;         // power of two
@@ -115,10 +116,6 @@ constexpr int      kMaxPacketsPerTick = 16;         // GUI-stall catch-up cap
 constexpr int      kHandshakeTimeoutMs = 10000;
 constexpr int      kPinWaitTimeoutMs  = 180000;     // 3 min, read a code off the TV
 constexpr int      kFeedbackIntervalMs = 25000;     // pyatv KEEP_ALIVE_INTERVAL
-// Cap the resampler's staging buffer (frames). ~0.2 s at 48 kHz, the
-// engine ring itself is the deep buffer; this is just working set.
-constexpr size_t   kInBufMaxFrames  = 8192;
-
 using Bytes = airplay::Bytes;
 
 // pyatv timing.py, NTP <-> RTP-timestamp conversion.
@@ -643,6 +640,8 @@ void RaopSender::setVolumePolicy(double initialPercent, double maximumPercent) {
 }
 
 void RaopSender::setVolume(double pct) {
+    // 初期ミュートは受信機から成功応答を得るまで上書きさせない。
+    if (initialVolumePct_ == 0 && pct != 0 && !transportReady()) return;
     pct = std::clamp(pct, 0.0, maximumVolumePct_);
     // pyatv pct_to_dbfs: 0 % is the AirPlay mute sentinel -144, the
     // rest maps linearly onto the -30..0 dBFS attenuation range. Written
@@ -2120,7 +2119,7 @@ void RaopSender::onPacerTick_() {
     // the receiver buffers ~2 s, so a capped catch-up is inaudible.
     const uint64_t elapsedNs = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
         now_() - clockStart_).count());
-    const uint64_t target = elapsedNs * kRaopRate / 1000000000ULL;
+    const uint64_t target = raop_time::elapsedFrames(elapsedNs);
     // 短縮パケット(44/88フレーム)使用時でも128ms相当のキャッチアップ上限を維持し、瞬間遅延後の恒久遅れを防ぐ。
     const int maxPacketsPerTick = std::max(kMaxPacketsPerTick, int(5632u / std::max<uint32_t>(packetFrames_, 44u)));
     int sentThisTick = 0;
@@ -2133,7 +2132,7 @@ void RaopSender::onPacerTick_() {
     // Retain the catch-up cap without an immediate polling loop on a stale deadline.
     if (sentThisTick == maxPacketsPerTick && framesSent_ + packetFrames_ <= target)
         pacer_.due = now_() + std::chrono::ceil<Clock::duration>(
-            std::chrono::nanoseconds((uint64_t(packetFrames_) * 1000000000ULL + kRaopRate - 1) / kRaopRate));
+            std::chrono::nanoseconds(raop_time::deadlineNanos(packetFrames_)));
 }
 
 void RaopSender::startAudioClock_() {
@@ -2146,43 +2145,9 @@ void RaopSender::startAudioClock_() {
 }
 
 void RaopSender::scheduleAudio_() {
-    const uint64_t nanos = ((framesSent_ + packetFrames_) * 1000000000ULL + kRaopRate - 1) / kRaopRate;
+    const uint64_t nanos = raop_time::deadlineNanos(framesSent_ + packetFrames_);
     pacer_.due = clockStart_ + std::chrono::ceil<Clock::duration>(std::chrono::nanoseconds(nanos));
     pacer_.active = true;
-}
-
-// #90: 非圧縮ALACエスケープフレームを7ビット境界のバイト単位書き込みで高速生成する。
-// ヘッダ長は 352フレーム時=23bit、部分パケット時=55bit でいずれも mod 8 == 7 のため、
-// サンプル本体はビットループを使わず1サンプルあたり2バイト書き込みでビット完全一致となる。
-void RaopSender::encodeAlacFrameInto_(const int16_t* frames, int nFrames, std::string& out) {
-    const bool hasSize = (nFrames != 352);
-    const size_t sampleCount = size_t(nFrames) * kChannels;
-    const size_t totalBytes = (hasSize ? 8u : 4u) + sampleCount * 2u;
-    out.resize(totalBytes);
-    auto* dst = reinterpret_cast<uint8_t*>(out.data());
-    size_t pos = 0;
-    // 先頭16bit: tag(3b=001) + unused(4b=0) + unknown高位9b(0) => 0x20, 0x00
-    dst[pos++] = 0x20u;
-    dst[pos++] = 0x00u;
-    // 残り7bit: unknown下位3b(0) + hasSize(1b) + wastedBytes(2b=0) + isNotCompressed(1b=1)
-    uint8_t carry = hasSize ? 0x09u : 0x01u;
-    if (hasSize) {
-        const uint32_t sz = static_cast<uint32_t>(nFrames);
-        dst[pos++] = uint8_t((carry << 1) | (sz >> 31));
-        dst[pos++] = uint8_t((sz >> 23) & 0xFFu);
-        dst[pos++] = uint8_t((sz >> 15) & 0xFFu);
-        dst[pos++] = uint8_t((sz >> 7) & 0xFFu);
-        carry = uint8_t(sz & 0x7Fu);
-    }
-    for (size_t i = 0; i < sampleCount; ++i) {
-        const uint16_t u = static_cast<uint16_t>(frames[i]);
-        dst[pos++] = uint8_t((carry << 1) | (u >> 15));
-        dst[pos++] = uint8_t((u >> 7) & 0xFFu);
-        carry = uint8_t(u & 0x7Fu);
-    }
-    // 終端タグ 7 (3b = 111) + 0パディング6bit
-    dst[pos++] = uint8_t((carry << 1) | 0x01u);
-    dst[pos++] = 0xC0u;
 }
 
 void RaopSender::setCompressedAudio(bool enabled) {
@@ -2225,12 +2190,7 @@ void RaopSender::sendAudioPacket_() {
             // 復号後にインプレース Swap16Mem するだけなので、ALACフレーム化なしで直接詰める。
             txPayloadBuf_.resize(payloadBytes);
             auto* out = reinterpret_cast<uint8_t*>(txPayloadBuf_.data());
-            const size_t sampleCount = size_t(packetFrames_) * kChannels;
-            for (size_t i = 0; i < sampleCount; ++i) {
-                const uint16_t s = static_cast<uint16_t>(frames[i]);
-                out[i * 2]     = uint8_t(s >> 8);
-                out[i * 2 + 1] = uint8_t(s & 0xFFu);
-            }
+            writePcm_(frames, size_t(packetFrames_) * kChannels, out);
         } else {
             bool encoded = false;
             if (alacEncoder_) {
@@ -2259,12 +2219,7 @@ void RaopSender::sendAudioPacket_() {
         auto* pktData = reinterpret_cast<uint8_t*>(txPacketBuf_.data());
         std::memcpy(pktData, headerBytes, 12);
         auto* out = pktData + 12;
-        const size_t sampleCount = size_t(packetFrames_) * kChannels;
-        for (size_t i = 0; i < sampleCount; ++i) {
-            const uint16_t s = static_cast<uint16_t>(frames[i]);
-            out[i * 2]     = uint8_t(s >> 8);
-            out[i * 2 + 1] = uint8_t(s & 0xFFu);
-        }
+        writePcm_(frames, size_t(packetFrames_) * kChannels, out);
     }
 
     io_.udpSend(RaopUdp::Audio, RaopEndpoint{hostIp_, serverPort_}, spanOf(txPacketBuf_));
@@ -2272,8 +2227,7 @@ void RaopSender::sendAudioPacket_() {
     // Local socket handoff -> first sample's nominal presentation deadline.
     // This excludes the network, receiver clock offset and acoustic output delay.
     const uint64_t presentationFrames = framesSent_ + latency_;
-    const uint64_t presentationNs = (presentationFrames / kRaopRate) * 1000000000ULL
-        + (presentationFrames % kRaopRate) * 1000000000ULL / kRaopRate;
+    const uint64_t presentationNs = raop_time::presentationNanos(presentationFrames);
     const auto due = clockStart_ + std::chrono::ceil<Clock::duration>(std::chrono::nanoseconds(presentationNs));
     lastHandoffLeadMicros_ = std::chrono::duration_cast<std::chrono::microseconds>(due - now_()).count();
     if (measuredHandoffPackets_++ == 0) minimumHandoffLeadMicros_ = lastHandoffLeadMicros_;
@@ -2289,118 +2243,6 @@ void RaopSender::sendAudioPacket_() {
     firstAudio_ = false;
     seq_ = uint16_t(seq_ + 1);
     framesSent_ += packetFrames_;
-}
-
-size_t RaopSender::fillFrames_(int16_t* dst, size_t want) {
-    const size_t wantSamples = want * kChannels;
-    if (!ring_) {
-        std::memset(dst, 0, wantSamples * sizeof(int16_t));
-        return 0;
-    }
-
-    if (inputRate_ == kRaopRate) {
-        // Pass-through: pop what's there, pad the rest with silence
-        // (player paused / ring priming, the timeline must keep
-        // running or the receiver declares the stream dead).
-        size_t availFrames = ring_->availableRead() / kChannels;
-        // ゼロリザーブ設定（Low latencyプリセットの352フレームおよび88/44フレーム短縮パケット）で
-        // 起動直後や一時停止復帰時に溜まった古い無音プレフィックスが恒久遅延になるのを防ぐ。
-        // 短縮パケット時は 1 HAL バースト(22フレーム=0.5ms)超過時点で即座に余剰無音を除去する。
-        const size_t trimThreshold = (shortAudioPackets_ && packetFrames_ < 352)
-            ? (want + 22)
-            : (want + 88);
-        if (inputBufferFrames_ == 0 && !adaptiveInputBuffer_ && availFrames > trimThreshold) {
-            const size_t excess = availFrames - want;
-            if (ring_->tryDiscardZeros(excess * kChannels)) {
-                trimmedSilentFrames_ += excess;
-                availFrames = ring_->availableRead() / kChannels;
-            }
-        }
-        if (inputBufferFrames_ > 0 && !inputPrimed_) {
-            const size_t threshold = std::min(inputBufferFrames_, ring_->capacity() / kChannels);
-            if (availFrames < threshold) {
-                std::memset(dst, 0, wantSamples * sizeof(int16_t));
-                bufferingFrames_ += want;
-                return 0;
-            }
-            inputPrimed_ = true;
-        }
-        const size_t take = std::min(availFrames, want);
-        if (take > 0)
-            ring_->tryPop(std::span<int16_t>(dst, take * kChannels));
-        if (take < want) {
-            std::memset(dst + take * kChannels, 0,
-                        (want - take) * kChannels * sizeof(int16_t));
-            inputUnderrunFrames_ += want - take;
-            if (inputBufferFrames_ > 0) {
-                inputPrimed_ = false;
-                ++rebufferCount_;
-                if (adaptiveInputBuffer_ && inputBufferFrames_ < size_t(352 * 6)) {
-                    inputBufferFrames_ += 352;
-                    ++adaptiveBufferChanges_;
-                }
-            }
-            silentInputFrames_ = 0;
-        } else if (adaptiveInputBuffer_) {
-            const bool silent = std::all_of(dst, dst + wantSamples, [](int16_t value) { return value == 0; });
-            silentInputFrames_ = silent ? silentInputFrames_ + take : 0;
-            if (silentInputFrames_ >= kRaopRate * 2 && inputBufferFrames_ > size_t(352)) {
-                const size_t queued = ring_->availableRead() / kChannels;
-                const size_t excess = queued > size_t(352) ? queued - 352 : 0;
-                if (ring_->tryDiscardZeros(excess * kChannels)) {
-                    trimmedSilentFrames_ += excess;
-                    inputBufferFrames_ = 352;
-                    ++adaptiveBufferChanges_;
-                }
-            }
-        }
-        return take;
-    }
-
-    // Linear-interpolation resample deviceRate -> 44100. Deliberately
-    // simple (two-point lerp): the quality is fine for the cast path
-    // and it is allocation-light; a windowed-sinc upgrade is the
-    // documented Phase-2 refinement.
-    const double step = double(inputRate_) / double(kRaopRate);
-
-    // Top up the staging buffer from the ring (bounded working set).
-    size_t bufFrames = inBuf_.size() / kChannels;
-    const size_t room = kInBufMaxFrames > bufFrames
-                            ? kInBufMaxFrames - bufFrames : 0;
-    const size_t ringFrames = ring_->availableRead() / kChannels;
-    const size_t pull = std::min(room, ringFrames);
-    if (pull > 0) {
-        const size_t old = inBuf_.size();
-        inBuf_.resize(old + pull * kChannels);
-        ring_->tryPop(std::span<int16_t>(inBuf_.data() + old, pull * kChannels));
-        bufFrames += pull;
-    }
-
-    size_t produced = 0;
-    while (produced < want) {
-        const size_t i0 = size_t(srcPhase_);
-        if (i0 + 1 >= bufFrames) break;   // need i0 and i0+1, starved
-        const double frac = srcPhase_ - double(i0);
-        const int16_t* a = inBuf_.data() + i0 * kChannels;
-        const int16_t* b = a + kChannels;
-        dst[produced * 2 + 0] = int16_t(a[0] + (b[0] - a[0]) * frac);
-        dst[produced * 2 + 1] = int16_t(a[1] + (b[1] - a[1]) * frac);
-        srcPhase_ += step;
-        ++produced;
-    }
-    if (produced < want)
-        std::memset(dst + produced * kChannels, 0,
-                    (want - produced) * kChannels * sizeof(int16_t));
-
-    // Compact: drop fully consumed frames (keep the one at floor(phase),
-    // the lerp's left neighbour) and rebase the phase.
-    const size_t keepFrom = size_t(srcPhase_);
-    if (keepFrom > 0) {
-        const size_t drop = std::min(keepFrom, bufFrames);
-        inBuf_.erase(inBuf_.begin(), inBuf_.begin() + std::ptrdiff_t(drop * kChannels));
-        srcPhase_ -= double(drop);
-    }
-    return produced;
 }
 
 void RaopSender::sendSyncPacket_(bool first) {

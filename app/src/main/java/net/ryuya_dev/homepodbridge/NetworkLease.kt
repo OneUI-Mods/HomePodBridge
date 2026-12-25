@@ -90,10 +90,7 @@ internal constructor(
         }
     }
 
-    /**
-     * スリープ＋連続無音時に Wi-Fi 強制低遅延モードを一時解除（true）し、
-     * 画面点灯または有音 PCM 再開時に再接続なしで即座に復帰（false）させる。
-     */
+    /** スリープ＋連続無音時に Wi-Fi 強制低遅延モードを一時解除（true）し、 画面点灯または有音 PCM 再開時に再接続なしで即座に復帰（false）させる。 */
     fun setLowLatencySuspended(suspended: Boolean) {
         if (!rootLowLatencyAllowed || closed.get()) return
         if (suspendedForIdle.getAndSet(suspended) == suspended) return
@@ -156,9 +153,7 @@ internal constructor(
                 future.get(ROOT_CMD_TIMEOUT_MS + 500L, TimeUnit.MILLISECONDS)
             } catch (_: InterruptedException) {
                 Thread.currentThread().interrupt()
-            } catch (_: ExecutionException) {
-            } catch (_: TimeoutException) {
-            }
+            } catch (_: ExecutionException) {} catch (_: TimeoutException) {}
         }
     }
 
@@ -191,19 +186,28 @@ internal constructor(
                 if (forcedActiveCount <= 0) return
                 forcedActiveCount--
                 if (forcedActiveCount == 0) {
-                    runRootWifiCommand("cmd wifi force-low-latency-mode disabled")
-                    Log.i(TAG, "Wi-Fi system low-latency mode restored (root)")
+                    // 復元中に別のリースが有効にならないよう所有ロックを維持する。
+                    val restored = restoreOwnedMode {
+                        runRootWifiCommand("cmd wifi force-low-latency-mode disabled")
+                    }
+                    if (restored) Log.i(TAG, "Wi-Fi system low-latency mode restored (root)")
+                    else Log.w(TAG, "Wi-Fi low-latency mode restoration failed (root)")
                 }
             }
+        }
+
+        internal fun restoreOwnedMode(disable: () -> Boolean): Boolean {
+            repeat(3) {
+                if (Thread.currentThread().isInterrupted) return false
+                if (disable()) return true
+            }
+            return false
         }
 
         private fun runRootWifiCommand(command: String): Boolean {
             var process: Process? = null
             return try {
-                process =
-                    ProcessBuilder("su", "-c", command)
-                        .redirectErrorStream(true)
-                        .start()
+                process = ProcessBuilder("su", "-c", command).redirectErrorStream(true).start()
                 if (!process.waitFor(ROOT_CMD_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
                     process.destroyForcibly()
                     false
@@ -225,7 +229,8 @@ internal constructor(
         @JvmStatic
         private fun onWifi(context: Context): Boolean {
             val manager =
-                context.getSystemService<ConnectivityManager?>(ConnectivityManager::class.java) ?: return false
+                context.getSystemService<ConnectivityManager?>(ConnectivityManager::class.java)
+                    ?: return false
             var network = manager.getBoundNetworkForProcess()
             if (network == null) network = manager.getActiveNetwork()
             val capabilities: NetworkCapabilities? =

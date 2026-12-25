@@ -58,11 +58,6 @@
     native <methods>;
 }
 
-# DexKit JNI (libdexkit.so) から直接参照される native メソッドを保持
--keep class org.luckypray.dexkit.** {
-    native <methods>;
-}
-
 # compileOnly 依存に対する警告抑止
 -dontwarn io.github.libxposed.**
 -dontwarn org.luckypray.dexkit.**

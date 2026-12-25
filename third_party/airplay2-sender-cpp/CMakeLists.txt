@@ -15,6 +15,10 @@ option(AIRPLAY_SANITIZE      "build with address + undefined sanitizers"  OFF)
 
 include(FetchContent)
 
+if(NOT MSVC)
+    add_compile_options($<$<NOT:$<CONFIG:Debug>>:-Os>)
+endif()
+
 # HomePod Bridge: pinned Apple ALAC, lossless compression of the existing
 # 352-frame realtime stream. All supported host/Android ABIs are little endian.
 # 本番ビルドではエンコーダと共通パラメータ関数のみをリンクし、デコーダ本体はテスト時のみビルドする。
@@ -60,7 +64,7 @@ function(airplay_warnings target)
         target_compile_options(${target} PRIVATE /W4)
         target_compile_definitions(${target} PRIVATE _CRT_SECURE_NO_WARNINGS)
     else()
-        target_compile_options(${target} PRIVATE -Wall -Wextra)
+        target_compile_options(${target} PRIVATE -Wall -Wextra -Werror)
     endif()
     if(AIRPLAY_SANITIZE AND NOT MSVC)
         target_compile_options(${target} PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
@@ -81,6 +85,7 @@ airplay_warnings(airplay_crypto)
 # raop_sender knows no socket; RaopLoop is the portable host that drives it.
 # together they are the whole library: plain C++20 + airplay_crypto.
 add_library(raop_sender STATIC
+    src/raop_pcm.cpp
     src/lossless_alac.cpp
     src/raop_sender.cpp
     src/raop_loop.cpp)
@@ -88,6 +93,12 @@ target_include_directories(raop_sender PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(raop_sender PUBLIC airplay_crypto PRIVATE apple_alac)
 target_compile_features(raop_sender PUBLIC cxx_std_20)
 airplay_warnings(raop_sender)
+if(NOT MSVC)
+    # 音声フレームの処理だけは速度を優先する。
+    get_target_property(alac_sources apple_alac SOURCES)
+    set_source_files_properties(src/raop_pcm.cpp src/lossless_alac.cpp ${alac_sources}
+        PROPERTIES COMPILE_OPTIONS "$<$<NOT:$<CONFIG:Debug>>:-O3>")
+endif()
 if(WIN32)
     target_link_libraries(raop_sender PUBLIC ws2_32)
 endif()

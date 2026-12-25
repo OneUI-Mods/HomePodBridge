@@ -10,7 +10,12 @@ class LicenseSectionsTest {
     fun preservesEveryCharacterAndExtractsRuntimeIds() {
         val original = File("src/main/assets/licenses.txt").readText()
         val sections = LicenseSections.split(original)
-        assertEquals(8, sections.size)
+        assertEquals(9, sections.size)
+        assertEquals(
+            File("../LICENSE").readText(),
+            LicenseSections.apache(sections.getValue("project")),
+        )
+        assertTrue(sections.getValue("xposedkit").contains("MIT License"))
         assertEquals(original, sections.values.joinToString(""))
         val ids = LicenseSections.coordinates(sections.getValue("runtime"))
         assertTrue(ids.any { it.startsWith("com.google.android.material:material:") })

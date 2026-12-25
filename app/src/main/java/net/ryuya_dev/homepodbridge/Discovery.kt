@@ -88,18 +88,18 @@ class Discovery(context: Context, listener: Discovery.Listener) : AutoCloseable 
         val callback: ServiceInfoCallback =
             object : ServiceInfoCallback {
                 override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {
-                    callbacks.remove(key)
+                    callbacks.remove(key, this)
                 }
 
                 override fun onServiceInfoCallbackUnregistered() {}
 
                 override fun onServiceLost() {
-                    if (!active) return
+                    if (!active || callbacks[key] !== this) return
                     if (receivers.remove(key) != null) publish()
                 }
 
                 override fun onServiceUpdated(service: NsdServiceInfo) {
-                    if (!active) return
+                    if (!active || callbacks[key] !== this) return
                     var found: Receiver? = null
                     for (address in service.getHostAddresses()) {
                         found =

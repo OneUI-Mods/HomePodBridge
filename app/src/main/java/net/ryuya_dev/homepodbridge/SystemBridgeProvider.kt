@@ -10,9 +10,11 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.RemoteException
+import android.os.ResultReceiver
 
 class SystemBridgeProvider : ContentProvider() {
     private val main: Handler = Handler(Looper.getMainLooper())
+    private val registrationLifetime = Binder()
     @Volatile private var cachedSystemUiUid: Int = -1
 
     override fun onCreate(): Boolean {
@@ -61,7 +63,7 @@ class SystemBridgeProvider : ContentProvider() {
             if (own) throw SecurityException("Only SystemUI can control routes")
             if ("register" == method && extras != null) {
                 RootConnector.register(extras.getBinder("bridge"))
-                return Bundle.EMPTY
+                return Bundle().apply { putBinder("lifetime", registrationLifetime) }
             }
             if ("select" == method && extras != null) {
                 val source = extras.getString("source")
@@ -70,13 +72,26 @@ class SystemBridgeProvider : ContentProvider() {
                     !(source == null ||
                         source.isEmpty() ||
                         route == null ||
-                        !route.startsWith("homepod-"))
+                        !route.startsWith("homepod-")),
                 ) {
                     "Invalid route selection"
                 }
                 main.post(Runnable { HomePodRoutes.selectFromSystem(source, route) })
             } else if ("stop" == method) {
-                main.post(Runnable { HomePodRoutes.stopFromSystem() })
+                val id = extras?.getString("session")
+                val completion = extras?.getParcelable("completion", ResultReceiver::class.java)
+                val token = extras?.getLong("token") ?: 0L
+                val queued = main.post {
+                    val released = runCatching {
+                        HomePodRoutes.stopFromSystem(id)
+                    }
+                        .getOrDefault(false)
+                    completion?.send(
+                        if (released) 1 else 0,
+                        Bundle().apply { putLong("token", token) },
+                    )
+                }
+                return Bundle().apply { putBoolean("accepted", queued) }
             } else throw IllegalArgumentException("Unknown call")
             val result = Bundle()
             result.putBoolean("accepted", true)

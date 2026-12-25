@@ -15,7 +15,7 @@ import android.os.RemoteException
 import android.os.SystemClock
 import android.util.Log
 
-/* A remote volume endpoint owned only while whole-device sharing is connected. */
+/** 端末全体の共有中だけ有効な音量操作窓口。 */
 class WholeDeviceVolume(context: Context, main: Handler) : BridgeState.Observer, AutoCloseable {
     private val context: Context
     private val main: Handler
@@ -24,7 +24,8 @@ class WholeDeviceVolume(context: Context, main: Handler) : BridgeState.Observer,
     private var receiverName: String? = null
     private var lastAudible: Int = 1
     private val iconEcho: VolumeEchoGuard = VolumeEchoGuard()
-    private val callback: Binder =
+
+    private fun callback(owner: android.os.IBinder): Binder =
         object : Binder() {
             @Throws(RemoteException::class)
             override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
@@ -50,6 +51,7 @@ class WholeDeviceVolume(context: Context, main: Handler) : BridgeState.Observer,
                 )
                 main.post(
                     Runnable {
+                        if (BridgeState.capture?.lifetime() !== owner) return@Runnable
                         if (code == RootProtocol.ADJUST_VOLUME) {
                             if (session != null && BridgeState.connected)
                                 session!!
@@ -63,7 +65,7 @@ class WholeDeviceVolume(context: Context, main: Handler) : BridgeState.Observer,
                             )
                             apply(value)
                         }
-                    }
+                    },
                 )
                 return true
             }
@@ -86,6 +88,7 @@ class WholeDeviceVolume(context: Context, main: Handler) : BridgeState.Observer,
             return
         }
         if (session == null) {
+            val owner = BridgeState.capture?.lifetime() ?: return
             provider =
                 object :
                     VolumeProvider(
@@ -94,13 +97,16 @@ class WholeDeviceVolume(context: Context, main: Handler) : BridgeState.Observer,
                         BridgeState.volume,
                     ) {
                     override fun onAdjustVolume(direction: Int) {
-                        main.post(Runnable { adjust(direction) })
+                        main.post {
+                            if (BridgeState.capture?.lifetime() === owner) adjust(direction)
+                        }
                     }
 
                     override fun onSetVolumeTo(volume: Int) {
                         Log.i("HomePodBridgeVolume", "Panel set=" + volume)
                         main.post(
                             Runnable {
+                                if (BridgeState.capture?.lifetime() !== owner) return@Runnable
                                 if (
                                     iconEcho.ignore(
                                         VolumePolicy.apply(volume),
@@ -111,7 +117,7 @@ class WholeDeviceVolume(context: Context, main: Handler) : BridgeState.Observer,
                                         provider!!.setCurrentVolume(BridgeState.volume)
                                     Log.i("HomePodBridgeVolume", "Ignored stale icon echo")
                                 } else apply(volume)
-                            }
+                            },
                         )
                     }
                 }
@@ -125,11 +131,10 @@ class WholeDeviceVolume(context: Context, main: Handler) : BridgeState.Observer,
                         PlaybackState.PLAYBACK_POSITION_UNKNOWN,
                         1f,
                     )
-                    .build()
+                    .build(),
             )
             session!!.setActive(true)
-            if (BridgeState.capture != null)
-                RootConnector.volumeEndpoint(BridgeState.capture!!.lifetime(), callback)
+            RootConnector.volumeEndpoint(owner, callback(owner))
         }
         if (!BridgeState.selected!!.name.equals(receiverName)) {
             receiverName = BridgeState.selected!!.name
@@ -141,9 +146,14 @@ class WholeDeviceVolume(context: Context, main: Handler) : BridgeState.Observer,
                         MediaMetadata.METADATA_KEY_ARTIST,
                         context.getString(R.string.app_name),
                     )
-                    .build()
+                    .build(),
             )
         }
+        volumeChanged()
+    }
+
+    override fun volumeChanged() {
+        if (provider == null) return
         if (BridgeState.volume > 0) lastAudible = BridgeState.volume
         if (provider!!.getCurrentVolume() != BridgeState.volume)
             provider!!.setCurrentVolume(BridgeState.volume)
@@ -170,12 +180,12 @@ class WholeDeviceVolume(context: Context, main: Handler) : BridgeState.Observer,
         val bounded = VolumePolicy.apply(requested)
         Log.i("HomePodBridgeVolume", "Apply=" + bounded)
         if (bounded == BridgeState.volume) return
-        BridgeState.volume = bounded
-        NativeSender.volume(bounded)
-        BridgeState.publish()
+        val capture = BridgeState.capture ?: return
+        capture.setVolume(capture.lifetime(), bounded)
     }
 
     private fun releaseSession() {
+        lastAudible = 1
         iconEcho.clear()
         if (session == null) return
         session!!.setActive(false)

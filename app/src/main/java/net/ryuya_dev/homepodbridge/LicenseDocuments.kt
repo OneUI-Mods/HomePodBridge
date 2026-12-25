@@ -67,10 +67,12 @@ class LicenseDocumentsActivity : AppCompatActivity() {
             isAppearanceLightNavigationBars = darkIcons
         }
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
-            val safe = insets.getInsets(
-                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout() or
-                    WindowInsetsCompat.Type.ime()
-            )
+            val safe =
+                insets.getInsets(
+                    WindowInsetsCompat.Type.systemBars() or
+                        WindowInsetsCompat.Type.displayCutout() or
+                        WindowInsetsCompat.Type.ime(),
+                )
             val margin = ((view.width - safe.left - safe.right - dp(704)) / 2).coerceAtLeast(0)
             view.setPadding(safe.left + margin, safe.top, safe.right + margin, safe.bottom)
             insets
@@ -81,16 +83,18 @@ class LicenseDocumentsActivity : AppCompatActivity() {
         ViewCompat.requestApplyInsets(root)
         query = state?.getString("query").orEmpty()
         showingNotice = state?.getBoolean("notice") == true
-        val entries = try {
-            catalog()
-        } catch (_: IOException) {
-            emptyList()
-        }
+        val entries =
+            try {
+                catalog()
+            } catch (_: IOException) {
+                emptyList()
+            }
         val selected = intent.getStringExtra("license_id")
         val item = entries.find { it.id == selected }
         when {
             item != null -> reader(item)
-            entries.isEmpty() || selected != null -> content.addView(label(getString(R.string.license_cannot_read)))
+            entries.isEmpty() || selected != null ->
+                content.addView(label(getString(R.string.license_cannot_read)))
             else -> index(entries)
         }
         if (state != null) scroll.post { scroll.scrollTo(0, state.getInt("offset")) }
@@ -106,11 +110,12 @@ class LicenseDocumentsActivity : AppCompatActivity() {
     private fun index(entries: List<LicenseEntry>) {
         content.addView(label(getString(R.string.catalog_summary, entries.size)))
         val results = column()
-        val empty = label(getString(R.string.catalog_empty)).apply {
-            gravity = Gravity.CENTER
-            minimumHeight = dp(120)
-            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-        }
+        val empty =
+            label(getString(R.string.catalog_empty)).apply {
+                gravity = Gravity.CENTER
+                minimumHeight = dp(120)
+                accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            }
         val (app, libraries) = entries.partition { it.project }
         val filterApp = section(results, R.string.catalog_app, app)
         val filterLibraries = section(results, R.string.catalog_libraries, libraries)
@@ -143,31 +148,41 @@ class LicenseDocumentsActivity : AppCompatActivity() {
     ): (String) -> Boolean {
         val section = column()
         parent.addView(section)
-        section.addView(label(getString(heading)).apply {
-            setTextAppearance(M.style.TextAppearance_Material3_TitleSmall)
-            setTextColor(color(androidx.appcompat.R.attr.colorPrimary))
-            isAccessibilityHeading = true
-            setPadding(dp(8), dp(20), dp(8), dp(8))
-        })
+        section.addView(
+            label(getString(heading)).apply {
+                setTextAppearance(M.style.TextAppearance_Material3_TitleSmall)
+                setTextColor(color(androidx.appcompat.R.attr.colorPrimary))
+                isAccessibilityHeading = true
+                setPadding(dp(8), dp(20), dp(8), dp(8))
+            },
+        )
         val group = card(section)
         val rows = items.map { item ->
-            val divider = MaterialDivider(this).apply {
-                dividerInsetStart = dp(16)
-                dividerInsetEnd = dp(16)
-            }
+            val divider =
+                MaterialDivider(this).apply {
+                    dividerInsetStart = dp(16)
+                    dividerInsetEnd = dp(16)
+                }
             group.addView(divider)
             val view = row(group, item, false)
             view.setOnClickListener {
-                WindowCompat.getInsetsController(window, content).hide(WindowInsetsCompat.Type.ime())
-                startActivity(Intent(this, LicenseDocumentsActivity::class.java).putExtra("license_id", item.id))
+                WindowCompat.getInsetsController(window, content)
+                    .hide(WindowInsetsCompat.Type.ime())
+                startActivity(
+                    Intent(this, LicenseDocumentsActivity::class.java)
+                        .putExtra("license_id", item.id),
+                )
             }
             Triple(item, divider, view)
         }
         return { term ->
             var visible = false
             for ((item, divider, view) in rows) {
-                val matches = item.title.contains(term, true) || item.id.contains(term, true) ||
-                    item.license.contains(term, true) || item.version.contains(term, true)
+                val matches =
+                    item.title.contains(term, true) ||
+                        item.id.contains(term, true) ||
+                        item.license.contains(term, true) ||
+                        item.version.contains(term, true)
                 divider.isVisible = matches && visible
                 view.isVisible = matches
                 visible = visible || matches
@@ -178,13 +193,14 @@ class LicenseDocumentsActivity : AppCompatActivity() {
     }
 
     private fun card(parent: LinearLayout): LinearLayout {
-        val card = MaterialCardView(this).apply {
-            radius = dp(20).toFloat()
-            strokeWidth = 0
-            cardElevation = 0f
-            clipToOutline = true
-            setCardBackgroundColor(color(M.attr.colorSurfaceContainerLow))
-        }
+        val card =
+            MaterialCardView(this).apply {
+                radius = dp(20).toFloat()
+                strokeWidth = 0
+                cardElevation = 0f
+                clipToOutline = true
+                setCardBackgroundColor(color(M.attr.colorSurfaceContainerLow))
+            }
         parent.addView(card, -1, -2)
         return column().also { card.addView(it, -1, -2) }
     }
@@ -199,10 +215,12 @@ class LicenseDocumentsActivity : AppCompatActivity() {
         version.text = item.version
         version.isVisible = item.version.isNotBlank()
         val note = row.requireViewById<TextView>(R.id.catalog_note)
-        note.text = listOfNotNull(
-            item.id.takeIf { detail && !item.project && it != item.title },
-            item.note.takeIf { it.isNotBlank() },
-        ).joinToString("\n")
+        note.text =
+            listOfNotNull(
+                    item.id.takeIf { detail && !item.project && it != item.title },
+                    item.note.takeIf { it.isNotBlank() },
+                )
+                .joinToString("\n")
         note.isVisible = note.text.isNotEmpty()
         if (detail) {
             row.background = null
@@ -210,7 +228,8 @@ class LicenseDocumentsActivity : AppCompatActivity() {
             row.requireViewById<View>(R.id.catalog_next).isVisible = false
             title.setTextAppearance(M.style.TextAppearance_Material3_TitleLarge)
             title.setTextColor(color(M.attr.colorOnSurface))
-            badge.backgroundTintList = android.content.res.ColorStateList.valueOf(color(M.attr.colorPrimaryContainer))
+            badge.backgroundTintList =
+                android.content.res.ColorStateList.valueOf(color(M.attr.colorPrimaryContainer))
             badge.setTextColor(color(M.attr.colorOnPrimaryContainer))
         }
         parent.addView(row)
@@ -233,24 +252,27 @@ class LicenseDocumentsActivity : AppCompatActivity() {
             true
         }
         fun display() {
-            val original = try {
-                if (showingNotice && item.notice != null) item.notice.invoke() else item.read()
-            } catch (_: IOException) {
-                null
-            }
+            val original =
+                try {
+                    if (showingNotice && item.notice != null) item.notice.invoke() else item.read()
+                } catch (_: IOException) {
+                    null
+                }
             copy.isEnabled = original != null
             text.text = original ?: getString(R.string.license_cannot_read)
         }
         if (item.notice != null) {
-            val group = MaterialButtonToggleGroup(this).apply {
-                isSingleSelection = true
-                isSelectionRequired = true
-            }
-            fun option(title: Int) = MaterialButton(this, null, M.attr.materialButtonOutlinedStyle).apply {
-                id = View.generateViewId()
-                setText(title)
-                group.addView(this, LinearLayout.LayoutParams(0, -2, 1f))
-            }
+            val group =
+                MaterialButtonToggleGroup(this).apply {
+                    isSingleSelection = true
+                    isSelectionRequired = true
+                }
+            fun option(title: Int) =
+                MaterialButton(this, null, M.attr.materialButtonOutlinedStyle).apply {
+                    id = View.generateViewId()
+                    setText(title)
+                    group.addView(this, LinearLayout.LayoutParams(0, -2, 1f))
+                }
             val license = option(R.string.catalog_body)
             val notice = option(R.string.catalog_notices)
             group.check(if (showingNotice) notice.id else license.id)
@@ -268,11 +290,12 @@ class LicenseDocumentsActivity : AppCompatActivity() {
 
     private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
-    private fun label(value: String) = TextView(this).apply {
-        setTextAppearance(M.style.TextAppearance_Material3_BodyMedium)
-        setTextColor(color(M.attr.colorOnSurfaceVariant))
-        text = value
-    }
+    private fun label(value: String) =
+        TextView(this).apply {
+            setTextAppearance(M.style.TextAppearance_Material3_BodyMedium)
+            setTextColor(color(M.attr.colorOnSurfaceVariant))
+            text = value
+        }
 
     private fun color(attribute: Int) = MaterialColors.getColor(this, attribute, "Licenses")
 
@@ -294,21 +317,43 @@ class LicenseDocumentsActivity : AppCompatActivity() {
     private fun catalog() = buildList {
         val original = readAsset("licenses.txt")
         val sections = LicenseSections.split(original)
-        val apache = readAsset("ui-licenses/project.txt")
+        val apache = LicenseSections.apache(sections["project"] ?: original)
         add(
             LicenseEntry(
-                packageName, getString(R.string.app_name), "Apache-2.0", BuildConfig.VERSION_NAME,
-                project = true, notice = sections["project"]?.let { header -> { header } },
-            ) { apache }
+                packageName,
+                getString(R.string.app_name),
+                "Apache-2.0",
+                BuildConfig.VERSION_NAME,
+                project = true,
+                notice = sections["project"]?.let { header -> { header } },
+            ) {
+                apache
+            },
         )
         if (sections.isEmpty()) {
-            add(LicenseEntry("notices", getString(R.string.license_component_notice), "Notice") { original })
+            add(
+                LicenseEntry("notices", getString(R.string.license_component_notice), "Notice") {
+                    original
+                },
+            )
             return@buildList
         }
-        add(LicenseEntry("airplay2-sender-cpp", "AirPlay 2 Sender", "Apache-2.0",
-            notice = { sections.getValue("sender") }) { apache })
-        add(LicenseEntry("alac", "Apple Lossless Audio Codec", "Apache-2.0") { sections.getValue("alac") })
-        for (key in listOf("dexkit", "flatbuffers", "libcxx")) {
+        add(
+            LicenseEntry(
+                "airplay2-sender-cpp",
+                "AirPlay 2 Sender",
+                "Apache-2.0",
+                notice = { sections.getValue("sender") },
+            ) {
+                apache
+            },
+        )
+        add(
+            LicenseEntry("alac", "Apple Lossless Audio Codec", "Apache-2.0") {
+                sections.getValue("alac")
+            },
+        )
+        for (key in listOf("dexkit", "flatbuffers", "libcxx", "xposedkit")) {
             val section = sections.getValue(key)
             val id = section.substringBefore('\n')
             val license = section.substringAfter('\n').substringBefore('\n')
@@ -316,14 +361,20 @@ class LicenseDocumentsActivity : AppCompatActivity() {
             add(LicenseEntry(id, artifact, license, version) { section })
         }
         val runtime = sections.getValue("runtime")
-        add(LicenseEntry("notices", getString(R.string.license_component_notice), "Notice") { runtime })
+        add(
+            LicenseEntry("notices", getString(R.string.license_component_notice), "Notice") {
+                runtime
+            },
+        )
         for (id in LicenseSections.coordinates(runtime)) {
             val (_, artifact, version) = id.split(':')
             val kotlin = artifact == "kotlin-stdlib"
             val license = if (kotlin) "Apache-2.0, BSD-3-Clause, BSL-1.0" else "Apache-2.0"
-            add(LicenseEntry(id, artifact, license, version, notice = { runtime }) {
-                if (kotlin) sections.getValue("kotlin") else apache
-            })
+            add(
+                LicenseEntry(id, artifact, license, version, notice = { runtime }) {
+                    if (kotlin) sections.getValue("kotlin") else apache
+                },
+            )
         }
     }
 }

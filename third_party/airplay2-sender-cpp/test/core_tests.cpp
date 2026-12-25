@@ -1562,7 +1562,10 @@ void testVolumePolicy() {
     r.sender->setVolumePolicy(0, 5);
     r.sender->setAuth(RaopDeviceInfo::Auth::HapTransient, true, "homepod", "", "");
     r.sender->start(r.peerIp, 7000, "HomePod");
+    r.sender->setVolume(100);
     r.connectControl(); r.exchange();
+    r.sender->setVolume(100);
+    r.exchange();
     REQUIRE(r.rx.last("SET_PARAMETER"), "initial mute command sent");
     CHECK(r.rx.last("SET_PARAMETER")->body == "volume: -144.000000", "start() preserves explicit initial mute");
     CHECK(!r.launchedOk.has_value(), "not ready before mute acknowledgement");

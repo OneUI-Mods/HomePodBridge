@@ -4,16 +4,16 @@ if(ANDROID_ABI STREQUAL "arm64-v8a")
     add_executable(homepod_period_tool ../../../../tools/native/period_trace.c)
     set_target_properties(homepod_period_tool PROPERTIES OUTPUT_NAME "libhomepod_period_tool.so"
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}")
-    target_compile_options(homepod_period_tool PRIVATE -O2 -Wall -Wextra -Werror -mbranch-protection=standard)
+    target_compile_options(homepod_period_tool PRIVATE -Os -Wall -Wextra -Werror -mbranch-protection=standard)
     target_link_options(homepod_period_tool PRIVATE "-Wl,-z,max-page-size=16384" "-Wl,-z,force-bti")
 endif()
-# 未使用セクションのリンク時除去・非JNIシンボルの隠蔽・リリース時の-O3最適化を有効化する。
+# 未使用セクションのリンク時除去・非JNIシンボルの隠蔽・リリース時の-Os最適化を有効化する。
 add_compile_options(
     -ffunction-sections
     -fdata-sections
     -fvisibility=hidden
     $<$<COMPILE_LANGUAGE:CXX>:-fvisibility-inlines-hidden>
-    $<$<NOT:$<CONFIG:Debug>>:-O3>
+    $<$<NOT:$<CONFIG:Debug>>:-Os>
 )
 add_library(homepod_hal SHARED hal_probe.c output_period_probe.c)
 target_link_libraries(homepod_hal PRIVATE dl)

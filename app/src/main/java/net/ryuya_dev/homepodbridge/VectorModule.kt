@@ -10,6 +10,7 @@ import android.media.RoutingSessionInfo
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
+import android.os.IBinder
 import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
@@ -44,7 +45,6 @@ class VectorModule : XposedModule() {
     private var registration: BridgeRegistration? = null
     private var crashGuard: SystemUiCrashGuard? = null
     @Volatile private var deoptSession: AutoDeoptSession? = null
-    private var volumePrepared = false
     private var recoveryState: Array<*>? = null
 
     override fun onModuleLoaded(param: ModuleLoadedParam) {
@@ -75,40 +75,47 @@ class VectorModule : XposedModule() {
         }
         val loader = param.classLoader
         val bootstrap = arrayOfNulls<HookCallback.Unhook>(1)
-        bootstrap[0] = Reflect.findAndHookMethod(
-            Application::class.java,
-            "attach",
-            Context::class.java,
-            object : HookCallback() {
-                override fun afterHookedMethod(param: MethodHookParam) {
-                    val context = param.args[0] as? Context ?: return
-                    if (param.hasThrowable() || context.packageName != SYSTEM_UI) return
-                    bootstrap[0]?.unhook()
-                    host = context
-                    hostLoader = loader
-                    // CrashGuard で抑止中でないことを確認した上で SystemUI フックを登録する。
-                    crashGuard = SystemUiCrashGuard.open(context, main) {
-                        val session = startDeoptSession(loader)
-                        installRouteHooks(loader)
-                        firstUnlock.run(context) {
-                            SystemRouteTransfer.context = context
-                            DexSymbols.whenPrepared(context) {
-                                SystemVolumeUi.install(loader)
-                                session.scheduleCallGraph(context)
-                                volumePrepared = true
+        bootstrap[0] =
+            Reflect.findAndHookMethod(
+                Application::class.java,
+                "attach",
+                Context::class.java,
+                object : HookCallback() {
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        val context = param.args[0] as? Context ?: return
+                        if (param.hasThrowable() || context.packageName != SYSTEM_UI) return
+                        bootstrap[0]?.unhook()
+                        host = context
+                        hostLoader = loader
+                        // CrashGuard で抑止中でないことを確認した上で SystemUI フックを登録する。
+                        crashGuard =
+                            SystemUiCrashGuard.open(context, main) {
+                                val session = startDeoptSession(loader)
+                                installRouteHooks(loader)
+                                firstUnlock.run(context) {
+                                    SystemRouteTransfer.context = context
+                                    DexSymbols.whenPrepared(context) {
+                                        // 探索完了の通知が退役後に届いた場合は旧フックを復活させない。
+                                        if (deoptSession !== session) return@whenPrepared
+                                        SystemVolumeUi.install(loader)
+                                        session.scheduleCallGraph(context)
+                                    }
+                                    runCatching {
+                                        startRegistration(
+                                            context,
+                                            loader,
+                                            SystemAudioBridge(
+                                                context,
+                                                moduleApplicationInfo.sourceDir,
+                                            ),
+                                        )
+                                    }
+                                        .onFailure { Hooks.log(it) }
+                                }
                             }
-                            runCatching {
-                                startRegistration(
-                                    context,
-                                    loader,
-                                    SystemAudioBridge(context, moduleApplicationInfo.sourceDir),
-                                )
-                            }.onFailure { Hooks.log(it) }
-                        }
                     }
-                }
-            },
-        )
+                },
+            )
     }
 
     override fun onHotReloading(param: HotReloadingParam): Boolean {
@@ -116,6 +123,7 @@ class VectorModule : XposedModule() {
         return MainThreadReload.run(main) {
             val guard = crashGuard
             if (guard != null && !guard.readyForHotReload()) return@run false
+            if (!SystemRouteTransfer.readyForHotReload()) return@run false
             val current = registration
             if (current == null) {
                 val fallback =
@@ -127,7 +135,7 @@ class VectorModule : XposedModule() {
                         }
                 param.setSavedInstanceState(fallback)
             } else {
-                if (!volumePrepared || current.registering.get()) return@run false
+                if (current.registering.get()) return@run false
                 val accepted = Hooks.tryRetire {
                     SystemRouteTransfer.readyForHotReload() &&
                         current.bridge.tryRetire {
@@ -146,8 +154,8 @@ class VectorModule : XposedModule() {
             if (current != null) {
                 current.close()
                 registration = null
-                SystemRouteTransfer.context = null
             }
+            SystemRouteTransfer.retire()
             DexSymbols.detachObserver()
             recoveryState = null
             true
@@ -167,18 +175,21 @@ class VectorModule : XposedModule() {
                 hostLoader = context.classLoader
                 recoveryState = state
                 crashGuard =
-                    SystemUiCrashGuard.open(context, main) {
-                        DexSymbols.whenPrepared(context, requireProof = true) {
-                            if (recoveryState !== state) {
-                                pendingOldHooks.unhookAll()
-                                return@whenPrepared
-                            }
-                            pendingOldHooks.unhookAfter {
-                                runCatching { installAfterReload(context) }.onFailure(Hooks::log)
+                    SystemUiCrashGuard.open(
+                        context,
+                        main,
+                        onBlocked = { pendingOldHooks.unhookAll() },
+                    ) {
+                        firstUnlock.run(context) {
+                            DexSymbols.whenPrepared(context, requireProof = true) {
+                                if (recoveryState !== state) return@whenPrepared
+                                pendingOldHooks.unhookAfter {
+                                    runCatching { installAfterReload(context) }
+                                        .onFailure(Hooks::log)
+                                }
                             }
                         }
                     }
-                if (crashGuard?.isBlocked() == true) pendingOldHooks.unhookAll()
                 true
             }
         check(dispatched) { "SystemUI main thread was unavailable" }
@@ -189,9 +200,7 @@ class VectorModule : XposedModule() {
         val session = startDeoptSession(loader)
         installRouteHooks(loader)
         SystemVolumeUi.install(loader)
-        // 抑止状態からの再読み込みでも、初回ロック解除まではコードキャッシュに触れない。
-        firstUnlock.run(context) { session.scheduleCallGraph(context) }
-        volumePrepared = true
+        session.scheduleCallGraph(context)
         SystemRouteTransfer.context = context
         startRegistration(
             context,
@@ -235,7 +244,11 @@ class VectorModule : XposedModule() {
         onRegistered: (() -> Unit)? = null,
     ) {
         val owner = BridgeRegistration(context, bridge, onRegistered)
-        context.registerReceiver(owner, IntentFilter(RootProtocol.REQUEST), Context.RECEIVER_EXPORTED)
+        context.registerReceiver(
+            owner,
+            IntentFilter(RootProtocol.REQUEST),
+            Context.RECEIVER_EXPORTED,
+        )
         registration = owner
         host = context
         hostLoader = loader
@@ -243,8 +256,7 @@ class VectorModule : XposedModule() {
     }
 
     private fun installRouteHooks(loader: ClassLoader) {
-        val manager =
-            Reflect.findClassIfExists("android.media.MediaRouter2Manager", loader)
+        val manager = Reflect.findClassIfExists("android.media.MediaRouter2Manager", loader)
         if (manager == null) return
         SystemRouteTransfer.install(manager)
         val proxy =
@@ -275,12 +287,14 @@ class VectorModule : XposedModule() {
                         for (route in all) {
                             if (route !is MediaRoute2Info) continue
                             if (!route.getFeatures().contains(HomePodRoutes.FEATURE)) continue
-                            if (RootProtocol.PACKAGE != VectorModule.providerPackage(route)) continue
+                            if (RootProtocol.PACKAGE != VectorModule.providerPackage(route))
+                                continue
                             if (extras == null) extras = ArrayList(2)
                             extras.add(route)
                         }
                         if (extras == null) return
-                        val merged = LinkedHashMap<String?, MediaRoute2Info?>(original.size + extras.size)
+                        val merged =
+                            LinkedHashMap<String?, MediaRoute2Info?>(original.size + extras.size)
                         for (route in original) if (route is MediaRoute2Info)
                             merged.put(route.getId(), route)
                         var appended = false
@@ -307,11 +321,20 @@ class VectorModule : XposedModule() {
         val registering = AtomicBoolean(false)
         private val main = Handler(Looper.getMainLooper())
         private val retry = Runnable { request() }
+        private val worker = BackgroundExecutors.serial("HomePod-register", daemon = true)
+        @Volatile private var registered: IBinder? = null
         private var lastRequest = 0L
         private var attempts = 0
         private var closed = false
 
         override fun onReceive(receiverContext: Context?, intent: Intent?) {
+            if (
+                intent?.action != RootProtocol.REQUEST ||
+                    closed ||
+                    registering.get() ||
+                    registered?.isBinderAlive == true
+            )
+                return
             val now = SystemClock.elapsedRealtime()
             if (now - lastRequest < 1000) return
             lastRequest = now
@@ -322,36 +345,53 @@ class VectorModule : XposedModule() {
         }
 
         fun request() {
-            if (closed || !registering.compareAndSet(false, true)) return
+            if (
+                closed ||
+                    registered?.isBinderAlive == true ||
+                    !registering.compareAndSet(false, true)
+            )
+                return
             main.removeCallbacks(retry)
             val attempt = ++attempts
-            Thread({
-                var retryNeeded = false
-                try {
-                    val data = Bundle().apply { putBinder("bridge", bridge) }
-                    val result = DexRuntimeCache.callUnstable(
-                        context,
-                        Uri.parse("content://" + RootProtocol.AUTHORITY),
-                        "register",
-                        null,
-                        data,
-                    )
-                    checkNotNull(result) { "Provider did not register the bridge" }
-                    Hooks.log("HomePod Bridge: system audio bridge registered")
-                    onRegistered?.invoke()
-                    onRegistered = null
-                } catch (error: Exception) {
-                    Hooks.log("HomePod Bridge: system audio bridge unavailable (${error.javaClass.simpleName})")
-                    retryNeeded = attempt < 5
-                } finally {
-                    if (retryNeeded) main.postDelayed(retry, attempt * 500L)
-                    registering.set(false)
+            try {
+                worker.execute {
+                    var retryNeeded = false
+                    try {
+                        val data = Bundle().apply { putBinder("bridge", bridge) }
+                        val result =
+                            DexRuntimeCache.callUnstable(
+                                context,
+                                Uri.parse("content://" + RootProtocol.AUTHORITY),
+                                "register",
+                                null,
+                                data,
+                            )
+                        checkNotNull(result) { "Provider did not register the bridge" }
+                        // アプリの再起動でトークンが失効した場合だけ再登録を許す。
+                        registered = result.getBinder("lifetime")
+                        Hooks.log("HomePod Bridge: system audio bridge registered")
+                        onRegistered?.invoke()
+                        onRegistered = null
+                    } catch (error: Exception) {
+                        Hooks.log(
+                            "HomePod Bridge: system audio bridge unavailable (${error.javaClass.simpleName})",
+                        )
+                        retryNeeded = attempt < 5
+                    } finally {
+                        if (retryNeeded) main.postDelayed(retry, attempt * 500L)
+                        registering.set(false)
+                    }
                 }
-            }, "HomePod-register").start()
+            } catch (error: RuntimeException) {
+                registering.set(false)
+                Hooks.log(error)
+            }
         }
 
         fun close() {
             closed = true
+            registered = null
+            worker.shutdown()
             main.removeCallbacks(retry)
             runCatching { context.unregisterReceiver(this) }.onFailure(Hooks::log)
         }

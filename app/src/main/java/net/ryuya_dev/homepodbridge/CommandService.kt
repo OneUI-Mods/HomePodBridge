@@ -9,8 +9,6 @@ import android.content.pm.ServiceInfo
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import net.ryuya_dev.homepodbridge.halprobe.PhoneTiming
-import net.ryuya_dev.homepodbridge.halprobe.ProbeScenario
 import java.io.FileDescriptor
 import java.io.IOException
 import java.io.PrintWriter
@@ -20,8 +18,10 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.function.Consumer
 import kotlin.concurrent.Volatile
+import net.ryuya_dev.homepodbridge.halprobe.PhoneTiming
+import net.ryuya_dev.homepodbridge.halprobe.ProbeScenario
 
-/* DUMP-protected diagnostics; an explicit bounded acoustic command is the only audible test. */
+/* DUMP 権限で保護した診断。明示的な時間制限付き音響診断だけが音を出す。 */
 class CommandService : Service() {
     private val commands: ExecutorService? = Executors.newSingleThreadExecutor()
     @Volatile private var commandStatus: String = "Ready"
@@ -29,6 +29,27 @@ class CommandService : Service() {
     private var playback: CommandPlayback? = null
     private var acoustic: AcousticProbe? = null
     private var acousticEpoch: Long = 0
+    private var microphoneOwner: Long? = null
+    private lateinit var playbackNotice: android.app.Notification
+
+    private fun restorePlayback(token: Long) {
+        if (microphoneOwner != token || acoustic?.finished() == false) return
+        microphoneOwner = null
+        try {
+            startForeground(2, playbackNotice, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+        } catch (_: RuntimeException) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
+    }
+
+    private fun stopTransfer(clear: Boolean) {
+        ++acousticEpoch
+        if (clear) acoustic?.clear() else acoustic?.close()
+        playback?.close()
+        microphoneOwner?.let(::restorePlayback)
+        if (BridgeState.capture == null && !BridgeState.connected) BridgeState.volume = 0
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -42,8 +63,7 @@ class CommandService : Service() {
             )
         channel.setSound(null, null)
         manager?.createNotificationChannel(channel)
-        startForeground(
-            2,
+        playbackNotice =
             Builder(this, channel.getId())
                 .setContentTitle(getString(R.string.app_name))
                 .setContentText(getString(R.string.diagnostics_command_running))
@@ -53,9 +73,8 @@ class CommandService : Service() {
                 .setDefaults(0)
                 .setOnlyAlertOnce(true)
                 .setOngoing(true)
-                .build(),
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
-        )
+                .build()
+        startForeground(2, playbackNotice, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
         RootConnector.request(this)
     }
 
@@ -181,7 +200,9 @@ class CommandService : Service() {
                 commandStatus = "ACOUSTIC_REFUSED microphone busy"
                 return Service.START_NOT_STICKY
             }
-            if (acoustic != null) acoustic!!.clear()
+            acoustic?.clear()
+            val token = ++acousticEpoch
+            val request = playback!!.requests.reserve()
             try {
                 val notification =
                     Builder(this, "timing-diagnostics")
@@ -210,7 +231,7 @@ class CommandService : Service() {
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK or
                         ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
                 )
-                val token: Long = ++acousticEpoch
+                microphoneOwner = token
                 acoustic =
                     AcousticProbe(
                         this,
@@ -220,14 +241,8 @@ class CommandService : Service() {
                             if (acousticEpoch == token) commandStatus = (value)!!
                         },
                         Runnable {
-                            if (acousticEpoch == token) {
-                                playback!!.close()
-                                startForeground(
-                                    2,
-                                    notification,
-                                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
-                                )
-                            }
+                            if (acousticEpoch == token) playback?.close()
+                            restorePlayback(token)
                         },
                     )
                 val prepared: AcousticProbe? = acoustic
@@ -240,31 +255,34 @@ class CommandService : Service() {
                             ) Thread.sleep(25)
                             main.post(
                                 Runnable {
-                                    if (acousticEpoch != token) return@Runnable
-                                    if (RootConnector.available())
-                                        playback!!.startAcoustic(prepared)
-                                    else {
-                                        commandStatus = "System bridge unavailable"
-                                        prepared!!.connected(false)
+                                    playback!!.requests.startIfCurrent(request) {
+                                        if (acousticEpoch != token) return@startIfCurrent
+                                        if (RootConnector.available()) {
+                                            runCatching { playback!!.startAcoustic(prepared) }
+                                                .onFailure { prepared?.close() }
+                                        } else {
+                                            commandStatus = "System bridge unavailable"
+                                            prepared!!.connected(false)
+                                        }
                                     }
                                 },
                             )
                         } catch (interrupted: InterruptedException) {
                             Thread.currentThread().interrupt()
-                            prepared!!.close()
+                            main.post { prepared?.close() }
                         }
                     },
                 )
             } catch (failure: RuntimeException) {
+                acoustic?.close()
+                restorePlayback(token)
                 commandStatus =
                     "ACOUSTIC_FAILED " + failure.javaClass.getSimpleName() + ": " + failure.message
             }
             return Service.START_NOT_STICKY
         }
         if (command == "clear-acoustic") {
-            ++acousticEpoch
-            if (acoustic != null) acoustic!!.clear()
-            playback!!.close()
+            stopTransfer(clear = true)
             commandStatus = "ACOUSTIC_CLEARED"
             return Service.START_NOT_STICKY
         }
@@ -559,17 +577,24 @@ class CommandService : Service() {
             val whole: Boolean = command == "connect-zero-hal-whole"
             val pulse: Boolean = command == "connect-zero-hal-cycle"
             val normal: Boolean = command == "connect-idle-hal"
+            if (microphoneOwner != null) {
+                commandStatus = "ACOUSTIC_REFUSED microphone busy"
+                return START_NOT_STICKY
+            }
+            val request = playback!!.requests.reserve()
             commands!!.execute(
                 Runnable {
                     try {
                         val deadline: Long = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
                         while (!RootConnector.available() && System.nanoTime() < deadline) Thread
                             .sleep(25)
-                        if (RootConnector.available())
-                            main.post(
-                                Runnable { playback!!.start(dedicated, whole, pulse, normal) },
-                            )
-                        else commandStatus = "System bridge unavailable"
+                        main.post {
+                            playback!!.requests.startIfCurrent(request) {
+                                if (RootConnector.available())
+                                    playback!!.start(dedicated, whole, pulse, normal)
+                                else commandStatus = "System bridge unavailable"
+                            }
+                        }
                     } catch (interrupted: InterruptedException) {
                         Thread.currentThread().interrupt()
                     }
@@ -578,7 +603,7 @@ class CommandService : Service() {
             return Service.START_NOT_STICKY
         }
         if (command == "stop-transfer") {
-            playback!!.close()
+            stopTransfer(clear = false)
             commandStatus = "Command-owned transfer stopped"
             return Service.START_NOT_STICKY
         }
@@ -747,10 +772,9 @@ class CommandService : Service() {
     }
 
     override fun onDestroy() {
-        ++acousticEpoch
-        if (acoustic != null) acoustic!!.clear()
+        microphoneOwner = null
+        stopTransfer(clear = true)
         commands!!.shutdownNow()
-        playback!!.close()
         CaptureProbe.cancel()
         stopForeground(Service.STOP_FOREGROUND_REMOVE)
         super.onDestroy()

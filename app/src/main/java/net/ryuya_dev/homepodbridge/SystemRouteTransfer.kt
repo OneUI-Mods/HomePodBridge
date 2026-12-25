@@ -7,34 +7,41 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import net.ryuya_dev.homepodbridge.hook.HookCallback
-import net.ryuya_dev.homepodbridge.hook.HookCallback.MethodHookParam
-import net.ryuya_dev.homepodbridge.hook.Hooks
-import net.ryuya_dev.homepodbridge.hook.Reflect
-import net.ryuya_dev.homepodbridge.compat.DexRuntimeCache
-import net.ryuya_dev.homepodbridge.compat.compatibleName
+import android.os.ResultReceiver
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.concurrent.Volatile
 import kotlin.jvm.JvmField
 import kotlin.jvm.JvmRecord
 import kotlin.jvm.JvmStatic
 import kotlin.math.log
+import net.ryuya_dev.homepodbridge.compat.DexRuntimeCache
+import net.ryuya_dev.homepodbridge.compat.compatibleName
+import net.ryuya_dev.homepodbridge.hook.HookCallback
+import net.ryuya_dev.homepodbridge.hook.HookCallback.MethodHookParam
+import net.ryuya_dev.homepodbridge.hook.Hooks
+import net.ryuya_dev.homepodbridge.hook.Reflect
 
-/* SystemUI owns these sessions; the source app's Cast router cannot accept an AirPlay route. */
+/* アプリ側の Cast ルーターは AirPlay 経路を扱えないため、SystemUI がセッションを管理する。 */
 object SystemRouteTransfer {
     @JvmField @Volatile var context: Context? = null
 
     private val selections: ConcurrentHashMap<String?, SystemRouteTransfer.Pending?> =
         ConcurrentHashMap<String?, SystemRouteTransfer.Pending?>()
-    private val stops: ConcurrentHashMap<String?, SystemRouteTransfer.Stop?> =
-        ConcurrentHashMap<String?, SystemRouteTransfer.Stop?>()
+    private val stops = TransferStops<Stop> { task, delay -> mainHandler.postDelayed(task, delay) }
 
     fun readyForHotReload(): Boolean = selections.isEmpty() && stops.isEmpty() && calls.get() == 0
 
     private val calls = java.util.concurrent.atomic.AtomicInteger()
     // 毎回HandlerやThreadを生成せず、共有Main Handlerとアイドル時自動終了Executorを再利用する
     private val mainHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
-    private val controlExecutor = BackgroundExecutors.serial("HomePod-route", daemon = true, idleMillis = 10_000L)
+    private val controlExecutor =
+        BackgroundExecutors.serial("HomePod-route", daemon = true, idleMillis = 10_000L)
+
+    fun retire() {
+        context = null
+        mainHandler.removeCallbacksAndMessages(null)
+        controlExecutor.shutdown()
+    }
 
     @JvmStatic
     fun install(manager: Class<*>) {
@@ -76,32 +83,23 @@ object SystemRouteTransfer {
                                 )
                             if (local == null) return
                             if (Reflect.callMethod(route, "isSystemRoute") as Boolean) {
-                                SystemRouteTransfer.stops.put(
-                                    old.getId(),
-                                    SystemRouteTransfer.Stop(param.thisObject, local),
-                                )
-                                SystemRouteTransfer.control(
-                                    "stop",
-                                    null,
-                                    Runnable { SystemRouteTransfer.stops.remove(old.getId()) },
-                                )
+                                requestStop(param.thisObject, old, local, proxy)
                                 param.setResult(null)
                             } else {
                                 param.args[0] = local
-                                SystemRouteTransfer.control("stop", null, Runnable {})
+                                requestStop(param.thisObject, old, null, proxy)
                             }
                         }
                     } catch (error: Throwable) {
                         Hooks.log(
                             ("HomePod Bridge: transfer hook unavailable (" +
                                 error.javaClass.getSimpleName() +
-                                ")")
+                                ")"),
                         )
                     }
                 }
             }
-        var hooks: Int =
-            if (proxy) 0 else Hooks.hookAllMethods(manager, "transfer", transfer).size
+        var hooks: Int = if (proxy) 0 else Hooks.hookAllMethods(manager, "transfer", transfer).size
         hooks += Hooks.hookAllMethods(manager, "requestCreateSession", transfer).size
         Hooks.log("HomePod Bridge: system transfer hooks installed=" + hooks)
         Hooks.hookAllMethods(
@@ -139,32 +137,40 @@ object SystemRouteTransfer {
                 }
             },
         )
-        Hooks.hookAllMethods(
-            manager,
-            if (proxy) "onSessionReleasedOnHandler" else "notifySessionReleased",
-            object : HookCallback() {
-                override fun afterHookedMethod(param: MethodHookParam) {
-                    val patternPrefix3 = param.hasThrowable() || param.args.size != 1
-                    val old = if (!patternPrefix3) param.args[0] as? RoutingSessionInfo else null
-                    if (patternPrefix3 || old == null || !SystemRouteTransfer.isBridgeSession(old))
-                        return
-                    try {
-                        val stop = SystemRouteTransfer.stops.get(old.getId())
-                        if (
-                            stop != null &&
-                                stop.manager === param.thisObject &&
-                                SystemRouteTransfer.stops.remove(old.getId(), stop)
-                        )
+    }
+
+    private fun requestStop(
+        manager: Any?,
+        old: RoutingSessionInfo,
+        local: RoutingSessionInfo?,
+        proxy: Boolean,
+    ) {
+        val id = old.id
+        val token = stops.begin(id, Stop(manager, local)).token
+        val completion =
+            object : ResultReceiver(mainHandler) {
+                override fun onReceiveResult(resultCode: Int, resultData: Bundle?) {
+                    if (resultData?.getLong("token") != token) return
+                    val stop = stops.finish(id, token) ?: return
+                    if (resultCode != 1 || stop.local == null) return
+                    runCatching {
                             Reflect.callMethod(
-                                param.thisObject,
+                                stop.manager,
                                 if (proxy) "onTransferred" else "notifyTransferred",
                                 old,
                                 stop.local,
                             )
-                    } catch (ignored: Throwable) {}
+                        }
+                        .onFailure(Hooks::log)
                 }
-            },
-        )
+            }
+        val args =
+            Bundle().apply {
+                putLong("token", token)
+                putString("session", id.substringAfterLast(':'))
+                putParcelable("completion", completion)
+            }
+        control("stop", args, Runnable { stops.finish(id, token) })
     }
 
     @JvmStatic
@@ -191,8 +197,7 @@ object SystemRouteTransfer {
             else Reflect.callMethod(manager, "getRoutingSessions", source)
         if (sessions is MutableList<*>)
             for (item in sessions) if (
-                item is RoutingSessionInfo &&
-                    Reflect.callMethod(item, "isSystemSession") as Boolean
+                item is RoutingSessionInfo && Reflect.callMethod(item, "isSystemSession") as Boolean
             )
                 return item
         return null
@@ -215,13 +220,14 @@ object SystemRouteTransfer {
         try {
             controlExecutor.execute {
                 try {
-                    val result = DexRuntimeCache.callUnstable(
-                        context!!,
-                        Uri.parse("content://" + RootProtocol.AUTHORITY),
-                        method!!,
-                        null,
-                        args,
-                    )
+                    val result =
+                        DexRuntimeCache.callUnstable(
+                            context!!,
+                            Uri.parse("content://" + RootProtocol.AUTHORITY),
+                            method!!,
+                            null,
+                            args,
+                        )
                     if (result == null || !result.getBoolean("accepted")) failure.run()
                 } catch (error: Exception) {
                     failure.run()

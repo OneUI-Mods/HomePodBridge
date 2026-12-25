@@ -8,6 +8,7 @@ import android.media.RouteDiscoveryPreference
 import android.media.RoutingSessionInfo
 import android.os.Bundle
 import android.os.Handler
+import android.os.IBinder
 import android.os.Looper
 import android.util.Log
 import java.util.ArrayList
@@ -18,13 +19,13 @@ class HomePodRoutes : MediaRoute2ProviderService(), BridgeState.Observer {
     private val main: Handler = Handler(Looper.getMainLooper())
     private var discovery: Discovery? = null
     private var session: RoutingSessionInfo? = null
+    private var sessionOwner: IBinder? = null
     private var pending: Long = MediaRoute2ProviderService.REQUEST_ID_NONE
     private var sequence: Long = 0
     private var creating: Boolean = false
     private var destroyed: Boolean = false
     // CaptureService起動完了を固定待機せず即時検知してセッション作成を再開するための保留状態
     private var pendingCaptureStart: PendingCaptureStart? = null
-    private val lastIds: MutableSet<String?> = HashSet<String?>()
     // 最後にnotifyRoutes()へ配信したルート構成を保持し、無変化時の無駄なBinder IPCを抑える
     private var lastPublishedRoutesKey: PublishedRoutesKey? = null
 
@@ -81,8 +82,6 @@ class HomePodRoutes : MediaRoute2ProviderService(), BridgeState.Observer {
             onCreateSession(waiting.requestId, waiting.packageName, waiting.routeId, waiting.hints)
         }
         val currentReceivers = BridgeState.receivers ?: emptyList()
-        lastIds.clear()
-        for (receiver in currentReceivers) lastIds.add(receiver!!.id)
         val routesKey =
             PublishedRoutesKey(
                 receivers = ArrayList(currentReceivers),
@@ -112,7 +111,7 @@ class HomePodRoutes : MediaRoute2ProviderService(), BridgeState.Observer {
                         .setType(MediaRoute2Info.TYPE_REMOTE_SPEAKER)
                         .setDescription(description)
                         .setConnectionState(
-                            if (BridgeState.connected && receiver == BridgeState.selected)
+                            if (BridgeState.connected && receiver.id == BridgeState.selected?.id)
                                 MediaRoute2Info.CONNECTION_STATE_CONNECTED
                             else MediaRoute2Info.CONNECTION_STATE_DISCONNECTED,
                         )
@@ -120,8 +119,7 @@ class HomePodRoutes : MediaRoute2ProviderService(), BridgeState.Observer {
                         .setVolumeMax(100)
                         .setVolume(BridgeState.volume)
                 for (category in categories) builder.addFeature(category!!)
-                // AndroidX drops framework routes lacking its descriptor metadata before a chooser sees
-                // them.
+                // AndroidX の選択画面に経路を表示するため、必要なメタデータを付加する。
                 val extras = Bundle()
                 extras.putBundle("androidx.mediarouter.media.KEY_EXTRAS", Bundle.EMPTY)
                 extras.putInt("androidx.mediarouter.media.KEY_DEVICE_TYPE", 2)
@@ -136,24 +134,33 @@ class HomePodRoutes : MediaRoute2ProviderService(), BridgeState.Observer {
             }
             notifyRoutes(routes)
         }
-        if (session != null && session!!.getVolume() != BridgeState.volume) {
-            session =
-                android.media.RoutingSessionInfo.Builder(session!!)
-                    .setVolume(BridgeState.volume)
-                    .build()
-            notifySessionUpdated(session!!)
-        }
+        volumeChanged()
         if (
             session != null &&
                 !creating &&
-                (!BridgeState.connected ||
+                (sessionOwner !== BridgeState.capture?.lifetime() ||
+                    !BridgeState.connected ||
                     BridgeState.selected == null ||
-                    !lastIds.contains(BridgeState.selected!!.id))
+                    !session!!.selectedRoutes.contains(BridgeState.selected!!.id))
         ) {
             val old: RoutingSessionInfo? = session
             session = null
+            sessionOwner = null
             notifySessionReleased(old!!.getId())
         }
+    }
+
+    override fun volumeChanged() {
+        val current = session ?: return
+        if (
+            creating ||
+                !BridgeState.connected ||
+                current.volume == BridgeState.volume ||
+                sessionOwner !== BridgeState.capture?.lifetime()
+        )
+            return
+        session = RoutingSessionInfo.Builder(current).setVolume(BridgeState.volume).build()
+        notifySessionUpdated(session!!)
     }
 
     override fun onCreateSession(
@@ -167,7 +174,7 @@ class HomePodRoutes : MediaRoute2ProviderService(), BridgeState.Observer {
             return
         }
         Diagnostics.route(this, "create " + requestId + " capture=" + (BridgeState.capture != null))
-        if (packageName == null || packageName.isEmpty() || BridgeState.PACKAGE == packageName) {
+        if (packageName.isEmpty() || BridgeState.PACKAGE == packageName) {
             notifyRequestFailed(requestId, MediaRoute2ProviderService.REASON_REJECTED)
             return
         }
@@ -197,7 +204,7 @@ class HomePodRoutes : MediaRoute2ProviderService(), BridgeState.Observer {
                         }
                     }
                     startForegroundService(
-                        Intent(this, CaptureService::class.java).putExtra("system", true)
+                        Intent(this, CaptureService::class.java).putExtra("system", true),
                     )
                     // CaptureService起動完了はchanged()で即時再開し、タイムアウト時のみ失敗応答を返す
                     lateinit var start: PendingCaptureStart
@@ -250,8 +257,12 @@ class HomePodRoutes : MediaRoute2ProviderService(), BridgeState.Observer {
                     return@ConnectionCallback
                 }
                 if (session != null) notifySessionReleased(session!!.getId())
+                sessionOwner = BridgeState.capture?.lifetime()
                 session =
-                    android.media.RoutingSessionInfo.Builder("airplay-" + token, packageName)
+                    android.media.RoutingSessionInfo.Builder(
+                            "airplay-" + java.util.UUID.randomUUID(),
+                            packageName,
+                        )
                         .setName(receiver.name)
                         .addSelectedRoute(routeId!!)
                         .setVolumeHandling(MediaRoute2Info.PLAYBACK_VOLUME_VARIABLE)
@@ -278,23 +289,26 @@ class HomePodRoutes : MediaRoute2ProviderService(), BridgeState.Observer {
     }
 
     private fun prompt() {
-        // Avoid background activity launches; the foreground sharing notification opens the app.
+        // バックグラウンドで画面を開かず、共有通知からアプリを開けるようにする。
         BridgeState.status(R.string.route_not_ready)
     }
 
     override fun onReleaseSession(requestId: Long, sessionId: String) {
         Diagnostics.route(this, "release " + requestId + " " + sessionId)
-        if (session == null || session!!.getId() != sessionId) {
+        if (
+            creating || session?.id != sessionId || sessionOwner !== BridgeState.capture?.lifetime()
+        ) {
             notifyRequestFailed(requestId, MediaRoute2ProviderService.REASON_INVALID_COMMAND)
             return
         }
         session = null
-        if (BridgeState.capture != null) BridgeState.capture!!.disconnect()
+        sessionOwner = null
+        BridgeState.capture?.disconnect()
         notifySessionReleased(sessionId)
     }
 
     override fun onSetRouteVolume(requestId: Long, routeId: String, volume: Int) {
-        if (session == null || !session!!.getSelectedRoutes().contains(routeId)) {
+        if (creating || session == null || !session!!.getSelectedRoutes().contains(routeId)) {
             notifyRequestFailed(requestId, MediaRoute2ProviderService.REASON_INVALID_COMMAND)
             return
         }
@@ -303,16 +317,13 @@ class HomePodRoutes : MediaRoute2ProviderService(), BridgeState.Observer {
 
     override fun onSetSessionVolume(requestId: Long, sessionId: String, volume: Int) {
         Log.i("HomePodBridgeVolume", "Route set=" + volume)
-        if (session == null || session!!.getId() != sessionId) {
+        if (
+            creating ||
+                session?.id != sessionId ||
+                BridgeState.capture?.setVolume(sessionOwner, volume) != true
+        ) {
             notifyRequestFailed(requestId, MediaRoute2ProviderService.REASON_INVALID_COMMAND)
-            return
         }
-        val bounded = VolumePolicy.apply(volume)
-        BridgeState.volume = bounded
-        NativeSender.volume(bounded)
-        session = android.media.RoutingSessionInfo.Builder(session!!).setVolume(bounded).build()
-        notifySessionUpdated(session!!)
-        changed()
     }
 
     override fun onSelectRoute(requestId: Long, sessionId: String, routeId: String) {
@@ -330,6 +341,9 @@ class HomePodRoutes : MediaRoute2ProviderService(), BridgeState.Observer {
     override fun onDestroy() {
         Diagnostics.route(this, "provider destroyed")
         destroyed = true
+        if (creating || (session != null && sessionOwner === BridgeState.capture?.lifetime())) {
+            BridgeState.capture?.disconnect()
+        }
         pendingCaptureStart = null
         if (HomePodRoutes.active == this) HomePodRoutes.active = null
         ++sequence
@@ -375,42 +389,50 @@ class HomePodRoutes : MediaRoute2ProviderService(), BridgeState.Observer {
                     BridgeState.capture == null
             )
                 return false
-            val provider = HomePodRoutes.active
+            val provider = active ?: return false
             val receiver = BridgeState.selected
-            val token: Long = ++provider!!.sequence
-            provider!!.creating = true
+            val token: Long = ++provider.sequence
+            provider.creating = true
             BridgeState.capture!!.select(
                 receiver!!,
                 packageName,
                 CaptureService.ConnectionCallback { success: Boolean ->
-                    if (provider!!.destroyed || provider!!.sequence != token)
-                        return@ConnectionCallback
-                    provider!!.creating = false
-                    if (success && provider!!.session != null) {
-                        provider!!.session =
-                            android.media.RoutingSessionInfo.Builder(provider!!.session!!)
+                    if (provider.destroyed || provider.sequence != token) return@ConnectionCallback
+                    provider.creating = false
+                    if (success && provider.session != null) {
+                        provider.sessionOwner = BridgeState.capture?.lifetime()
+                        provider.session =
+                            android.media.RoutingSessionInfo.Builder(provider.session!!)
                                 .setVolume(0)
                                 .build()
-                        provider!!.notifySessionUpdated(provider!!.session!!)
+                        provider.notifySessionUpdated(provider.session!!)
                     }
-                    provider!!.changed()
+                    provider.changed()
                 },
             )
             return true
         }
 
         @JvmStatic
-        fun stopFromSystem() {
-            if (!HomePodRoutes.available()) return
-            val provider = HomePodRoutes.active
-            ++provider!!.sequence
-            provider!!.creating = false
-            if (provider!!.session != null) {
-                val id = provider!!.session!!.getId()
-                provider!!.session = null
-                provider!!.notifySessionReleased(id)
-            }
-            if (BridgeState.capture != null) BridgeState.capture!!.disconnect()
+        fun stopFromSystem(sessionId: String? = null): Boolean {
+            val provider = active ?: return false
+            if (provider.destroyed) return false
+            if (sessionId != null && provider.session?.id != sessionId) return false
+            val hadSession = provider.session != null
+            val ownsCapture =
+                provider.creating ||
+                    (hadSession && provider.sessionOwner === BridgeState.capture?.lifetime())
+            ++provider.sequence
+            provider.pendingCaptureStart?.let { provider.main.removeCallbacks(it.timeout) }
+            provider.pendingCaptureStart = null
+            provider.pending = REQUEST_ID_NONE
+            provider.creating = false
+            val id = provider.session?.id
+            provider.session = null
+            provider.sessionOwner = null
+            if (ownsCapture) BridgeState.capture?.disconnect()
+            if (id != null) provider.notifySessionReleased(id)
+            return hadSession
         }
     }
 }

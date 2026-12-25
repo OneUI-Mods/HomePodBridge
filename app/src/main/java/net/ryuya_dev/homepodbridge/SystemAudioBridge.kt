@@ -21,20 +21,20 @@ import android.os.Process
 import android.os.RemoteException
 import android.os.SystemClock
 import android.util.Log
-import net.ryuya_dev.homepodbridge.hook.Hooks
-import net.ryuya_dev.homepodbridge.hook.Reflect
 import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.locks.ReentrantLock
-import kotlin.concurrent.withLock
 import kotlin.concurrent.Volatile
+import kotlin.concurrent.withLock
 import kotlin.jvm.JvmField
 import kotlin.jvm.Synchronized
 import kotlin.math.log
 import kotlin.math.max
+import net.ryuya_dev.homepodbridge.hook.Hooks
+import net.ryuya_dev.homepodbridge.hook.Reflect
 
 /* Runs only inside SystemUI. Captures USAGE_MEDIA for one package, never a microphone. */
 class SystemAudioBridge(context: Context, modulePath: String?) : Binder() {
@@ -52,8 +52,12 @@ class SystemAudioBridge(context: Context, modulePath: String?) : Binder() {
     fun tryRetire(save: () -> Unit): Boolean {
         if (!transactions.tryLock()) return false
         try {
-            if (audioWorkers.get() != 0 || external?.fullyClosed() == false ||
-                SystemVolumeUi.active != null) return false
+            if (
+                audioWorkers.get() != 0 ||
+                    external?.fullyClosed() == false ||
+                    SystemVolumeUi.active != null
+            )
+                return false
             save()
             retired = true
             return true
@@ -75,7 +79,9 @@ class SystemAudioBridge(context: Context, modulePath: String?) : Binder() {
 
     @Throws(RemoteException::class)
     override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean =
-        transactions.withLock { transactBridge(code, data, reply, flags) }
+        transactions.withLock {
+            transactBridge(code, data, reply, flags)
+        }
 
     private fun transactBridge(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
         if (code == IBinder.INTERFACE_TRANSACTION) {
@@ -114,7 +120,7 @@ class SystemAudioBridge(context: Context, modulePath: String?) : Binder() {
             if (code == RootProtocol.CAPTURE_TIMING) {
                 reply!!.writeNoException()
                 reply!!.writeLongArray(
-                    if (stream != null && stream!!.client == client) stream!!.timing else null
+                    if (stream != null && stream!!.client == client) stream!!.timing else null,
                 )
                 return true
             }
@@ -150,7 +156,7 @@ class SystemAudioBridge(context: Context, modulePath: String?) : Binder() {
                 require(
                     source == null ||
                         (source != RootProtocol.PACKAGE &&
-                            source.matches(Regex("[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+")))
+                            source.matches(Regex("[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+"))),
                 )
                 if (stream != null) {
                     stream!!.close()
@@ -165,7 +171,7 @@ class SystemAudioBridge(context: Context, modulePath: String?) : Binder() {
             require(
                 !(targetPackage == null ||
                     targetPackage.isEmpty() ||
-                    targetPackage == RootProtocol.PACKAGE)
+                    targetPackage == RootProtocol.PACKAGE),
             ) {
                 "Invalid media package"
             }
@@ -181,7 +187,10 @@ class SystemAudioBridge(context: Context, modulePath: String?) : Binder() {
             require(!(silentProbe && !wholeDevice)) { "Probe requires whole-device capture rules" }
             val targetUid: Int =
                 if (wholeDevice) -1
-                else context.getPackageManager().getApplicationInfo(targetPackage, 0).uid
+                else
+                    context.packageManager.getApplicationInfo(targetPackage, 0).uid.also {
+                        require(it > 0)
+                    }
             val settings = StreamSettings(wholeDevice, 150, blockMs, 1500)
             if (stream != null) {
                 stream!!.close()
@@ -209,8 +218,10 @@ class SystemAudioBridge(context: Context, modulePath: String?) : Binder() {
                 pipe[0].writeToParcel(reply!!, Parcelable.PARCELABLE_WRITE_RETURN_VALUE)
                 reply!!.writeString(stream!!.registration)
             } catch (e: Throwable) {
-                pipe[0].close()
-                pipe[1].close()
+                stream?.close()
+                stream = null
+                releaseCaptureResource { pipe[0].close() }
+                releaseCaptureResource { pipe[1].close() }
                 throw IllegalStateException("System audio initialization failed", e)
             }
         } catch (e: Throwable) {
@@ -344,7 +355,8 @@ class SystemAudioBridge(context: Context, modulePath: String?) : Binder() {
         @JvmField val client: IBinder
         @JvmField val policy: Any
         @JvmField val registration: String?
-        @JvmField val probeSource: SilentProbeSource?
+        private val released = AtomicBoolean()
+        private var probeSource: SilentProbeSource? = null
         @JvmField val record: AudioRecord
         @JvmField val writePipe: ParcelFileDescriptor
         @JvmField val closed: AtomicBoolean = AtomicBoolean()
@@ -402,8 +414,7 @@ class SystemAudioBridge(context: Context, modulePath: String?) : Binder() {
                 Reflect.callMethod(builder, "addMix", audioMix)
                 registeredPolicy = requireNotNull(Reflect.callMethod(builder, "build"))
                 val result: Int =
-                    Reflect.callMethod(manager, "registerAudioPolicy", registeredPolicy)
-                        as Int
+                    Reflect.callMethod(manager, "registerAudioPolicy", registeredPolicy) as Int
                 check(result == 0) { "Policy registration failed ($sampleRate Hz)" }
                 var registeredAddress: String? = null
                 try {
@@ -443,8 +454,7 @@ class SystemAudioBridge(context: Context, modulePath: String?) : Binder() {
                                 "android.media.audio.common.AudioInputFlags",
                                 loader,
                             )
-                        val fastFlag: Int =
-                            1 shl Reflect.getStaticIntField(flagsClass, "FAST")
+                        val fastFlag: Int = 1 shl Reflect.getStaticIntField(flagsClass, "FAST")
                         // 最小許容バッファ未満だと STATE_UNINITIALIZED になる端末が多いため recordBufferBytes を渡す
                         created =
                             Reflect.newInstance(
@@ -506,7 +516,7 @@ class SystemAudioBridge(context: Context, modulePath: String?) : Binder() {
                     try {
                         created.stop()
                     } catch (_: RuntimeException) {}
-                    created.release()
+                    releaseCaptureResource { created.release() }
                 }
                 if (registeredPolicy != null) {
                     try {
@@ -529,7 +539,7 @@ class SystemAudioBridge(context: Context, modulePath: String?) : Binder() {
                     Reflect.findClass(
                         "android.media.audiopolicy.AudioMixingRule\$Builder",
                         loader,
-                    )
+                    ),
                 )
             if (settings.wholeDevice) {
                 Reflect.callMethod(rule, "setTargetMixRole", 0) // MIX_ROLE_PLAYERS
@@ -598,49 +608,33 @@ class SystemAudioBridge(context: Context, modulePath: String?) : Binder() {
             captureSampleRate = opened.sampleRate
             captureBlockBytes = opened.blockBytes
             captureRequest = opened.captureRequest
-            probeSource = if (silentProbe) SilentProbeSource() else null
-            try {
-                client.linkToDeath(this, 0)
-            } catch (e: Throwable) {
-                try {
-                    record.stop()
-                } catch (_: RuntimeException) {}
-                record.release()
-                try {
-                    Reflect.callMethod(manager, "unregisterAudioPolicy", policy)
-                } catch (ignored: Throwable) {}
-                policyCallbacks.quitSafely()
-                throw IllegalStateException("System audio initialization failed", e)
-            }
-            Log.i(
-                "HomePodBridgeCapture",
-                "System audio opened sampleRate=$captureSampleRate bufferFrames=${record.bufferSizeInFrames} fastReq=$captureRequest",
-            )
-            val thread = Thread({
-                try {
-                    pump()
-                } finally {
-                    audioWorkers.decrementAndGet()
-                }
-            }, "HomePod-system-audio")
-            thread.setDaemon(true)
             audioWorkers.incrementAndGet()
             try {
-                thread.start()
+                probeSource = if (silentProbe) SilentProbeSource() else null
+                client.linkToDeath(this, 0)
+                Log.i(
+                    "HomePodBridgeCapture",
+                    "System audio opened sampleRate=$captureSampleRate bufferFrames=${record.bufferSizeInFrames} fastReq=$captureRequest",
+                )
+                probeSource?.start()
+                check(!closed.get())
+                Thread({ pump() }, "HomePod-system-audio").apply {
+                    isDaemon = true
+                    start()
+                }
             } catch (error: Throwable) {
-                audioWorkers.decrementAndGet()
-                throw error
+                release()
+                throw IllegalStateException("System audio initialization failed", error)
             }
-            if (probeSource != null) probeSource.start()
         }
 
-        fun pump() {
+        private fun pump() {
             try {
-                Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
-            } catch (ignored: RuntimeException) {
-                Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
-            }
-            try {
+                try {
+                    Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+                } catch (_: RuntimeException) {
+                    Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
+                }
                 AutoCloseOutputStream(writePipe).use { output ->
                     val channel = (output as FileOutputStream).getChannel()
                     val capture =
@@ -656,8 +650,9 @@ class SystemAudioBridge(context: Context, modulePath: String?) : Binder() {
                         if (captureSampleRate != PcmResampler.TARGET_RATE)
                             PcmResampler(captureSampleRate, PcmResampler.TARGET_RATE)
                         else null
-                    val resampledBytes =
-                        resampler?.let { ByteBuffer.allocateDirect(it.maxOutputBytes(captureBlockBytes)) }
+                    val resampledBytes = resampler?.let {
+                        ByteBuffer.allocateDirect(it.maxOutputBytes(captureBlockBytes))
+                    }
                     val timestamp = AudioTimestamp()
                     val header = ByteBuffer.allocateDirect(16)
                     val packet = arrayOf<ByteBuffer?>(header, resampledBytes ?: rawBytes)
@@ -739,45 +734,47 @@ class SystemAudioBridge(context: Context, modulePath: String?) : Binder() {
                                     (record.getBufferSizeInFrames()).toLong(),
                                     (captureBlockBytes / 4).toLong(),
                                     (captureRequest).toLong(),
-                                    if (probeSource == null) 0 else probeSource.writtenFrames(),
+                                    probeSource?.writtenFrames() ?: 0L,
                                 )
                         }
                     }
                 }
             } catch (ignored: IOException) {
-                // Pipe closure or process death ends this session without affecting SystemUI.
-            } catch (ignored: RuntimeException) {} finally {
-                close()
-                record.release()
-                try {
-                    Reflect.callMethod(
-                        context.getSystemService<AudioManager?>(AudioManager::class.java),
-                        "unregisterAudioPolicy",
-                        policy,
-                    )
-                } catch (ignored: Throwable) {}
-                policyCallbacks.quitSafely()
-                try {
-                    client.unlinkToDeath(this, 0)
-                } catch (ignored: RuntimeException) {}
+                // パイプの切断やクライアント終了時は、このセッションだけを終了する。
+            } catch (_: RuntimeException) {
+                // 優先度設定や読み取りに失敗しても登録を残さない。
+            } finally {
+                release()
             }
         }
 
+        private fun release() {
+            if (!released.compareAndSet(false, true)) return
+            try {
+                close()
+                releaseCaptureResource { record.release() }
+                releaseCaptureResource {
+                    Reflect.callMethod(
+                        context.getSystemService(AudioManager::class.java),
+                        "unregisterAudioPolicy",
+                        policy,
+                    )
+                }
+                releaseCaptureResource { policyCallbacks.quitSafely() }
+                releaseCaptureResource { client.unlinkToDeath(this, 0) }
+            } finally {
+                audioWorkers.decrementAndGet()
+            }
+        }
+
+        @Synchronized
         fun close() {
             if (!closed.compareAndSet(false, true)) return
-            if (probeSource != null) probeSource.close()
-            synchronized(this) {
-                if (volumeEndpoint != null) {
-                    volumeEndpoint!!.close()
-                    volumeEndpoint = null
-                }
-            }
-            try {
-                record.stop()
-            } catch (ignored: RuntimeException) {}
-            try {
-                writePipe.close()
-            } catch (ignored: IOException) {}
+            releaseCaptureResource { probeSource?.close() }
+            releaseCaptureResource { volumeEndpoint?.close() }
+            volumeEndpoint = null
+            releaseCaptureResource { record.stop() }
+            releaseCaptureResource { writePipe.close() }
         }
 
         override fun binderDied() {
@@ -795,7 +792,7 @@ class SystemAudioBridge(context: Context, modulePath: String?) : Binder() {
                     Hooks.log(
                         ("HomePod Bridge: system volume endpoint unavailable (" +
                             e.javaClass.getSimpleName() +
-                            ")")
+                            ")"),
                     )
                     Hooks.log(e)
                 }

@@ -58,9 +58,7 @@ import com.google.android.material.tabs.TabLayout.Tab
 import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
 import java.io.FileDescriptor
-import java.io.IOException
 import java.io.PrintWriter
-import java.nio.charset.StandardCharsets
 import java.util.List
 import java.util.function.Consumer
 import kotlin.math.max
@@ -94,10 +92,9 @@ class MainActivity : AppCompatActivity(), BridgeState.Observer {
     private var guardBannerCard: View? = null
     private var guardBannerText: TextView? = null
     private var guardStatusText: TextView? = null
-    private val guardPrefsListener =
-        SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
-            runOnUiThread { updateGuardStatus() }
-        }
+    private val guardPrefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+        runOnUiThread { updateGuardStatus() }
+    }
     private var modeSelection: TextView? = null
     private var captureBackendStatus: TextView? = null
     private var profileSelection: TextView? = null
@@ -298,7 +295,9 @@ class MainActivity : AppCompatActivity(), BridgeState.Observer {
                 val previous = StreamSettings.load(this)
                 previous!!.withWholeDevice(id == wholeModeId)!!.save(this)
                 updateModeSelection(group!!)
-                if (BridgeState.capture != null) BridgeState.capture!!.reconfigure()
+                BridgeState.capture?.reconfigure(
+                    narrowing = previous.wholeDevice && id == selectedModeId,
+                )
             },
         )
         modeControls.addView(modes)
@@ -383,12 +382,24 @@ class MainActivity : AppCompatActivity(), BridgeState.Observer {
         volume!!.setLabelFormatter(
             LabelFormatter { value: Float -> Math.round(value).toString() + "%" },
         )
+        var dragOwner: android.os.IBinder? = null
+        volume!!.addOnSliderTouchListener(
+            object : OnSliderTouchListener {
+                override fun onStartTrackingTouch(slider: Slider) {
+                    dragOwner = BridgeState.capture?.lifetime()
+                }
+
+                override fun onStopTrackingTouch(slider: Slider) {
+                    dragOwner = null
+                }
+            },
+        )
         volume!!.addOnChangeListener(
             OnChangeListener { slider: Slider?, value: Float, fromUser: Boolean ->
                 if (!fromUser || !BridgeState.connected) return@OnChangeListener
-                BridgeState.volume = VolumePolicy.apply(Math.round(value))
-                NativeSender.volume(BridgeState.volume)
-                BridgeState.publish()
+                val capture = BridgeState.capture ?: return@OnChangeListener
+                if (!capture.setVolume(dragOwner ?: capture.lifetime(), Math.round(value)))
+                    updateVolumeControls()
             },
         )
         volumeControls.addView(volume)
@@ -602,7 +613,9 @@ class MainActivity : AppCompatActivity(), BridgeState.Observer {
         scroll.addView(
             content,
             android.widget.FrameLayout.LayoutParams(
-                -1, -2, android.view.Gravity.TOP or android.view.Gravity.CENTER_HORIZONTAL,
+                -1,
+                -2,
+                android.view.Gravity.TOP or android.view.Gravity.CENTER_HORIZONTAL,
             ),
         )
         val maximumWidth = dp(640)
@@ -931,8 +944,13 @@ class MainActivity : AppCompatActivity(), BridgeState.Observer {
 
     private fun requestStandardSharing() {
         try {
-            if (!StreamSettings.load(this)!!.wholeDevice)
-                getPackageManager().getApplicationInfo(BridgeState.MUSIC, 0)
+            if (
+                !StreamSettings.load(this)!!.wholeDevice &&
+                    packageManager.getApplicationInfo(BridgeState.MUSIC, 0).uid <= 0
+            ) {
+                toast(R.string.music_missing)
+                return
+            }
         } catch (e: NameNotFoundException) {
             toast(R.string.music_missing)
             return
@@ -975,7 +993,10 @@ class MainActivity : AppCompatActivity(), BridgeState.Observer {
             return
         }
         if (code == 2) requestStandardSharing()
-        else if (code == 3) refresh() else if (code == 4) requestSharing()
+        else if (code == 3 || code == 4) {
+            refresh()
+            if (code == 4) requestSharing()
+        }
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -986,6 +1007,10 @@ class MainActivity : AppCompatActivity(), BridgeState.Observer {
                 .putExtra("consent", data)
                 .putExtra("result", resultCode),
         )
+    }
+
+    override fun volumeChanged() {
+        if (volume != null) updateVolumeControls()
     }
 
     override fun changed() {
@@ -1014,7 +1039,9 @@ class MainActivity : AppCompatActivity(), BridgeState.Observer {
     }
 
     /** SystemUI CrashGuard のブロック状態表示とリセット導線を最新化する。 */
-    private fun updateGuardStatus(current: SystemUiGuardStore.Status = SystemUiGuardStore.read(this)) {
+    private fun updateGuardStatus(
+        current: SystemUiGuardStore.Status = SystemUiGuardStore.read(this),
+    ) {
         val message =
             if (current.blocked) {
                 val reason = current.cause.ifEmpty { SystemUiCrashGuardState.CAUSE_CRASH_LOOP }
@@ -1423,7 +1450,7 @@ class MainActivity : AppCompatActivity(), BridgeState.Observer {
                 framesTime(t.sender(7)),
             ),
         )
-        // Negative lead is meaningful lateness, unlike an unavailable positive duration.
+        // 先行時間の負値は遅延量を表すため、計測不能の扱いにしない。
         val last: String? =
             if (t.sender(6) > 0) getString(R.string.diagnostics_ms, t.sender(4) / 1000.0)
             else getString(R.string.diagnostics_unknown)
@@ -1535,6 +1562,7 @@ class MainActivity : AppCompatActivity(), BridgeState.Observer {
 
     private fun exactVolume() {
         if (!BridgeState.connected) return
+        val owner = BridgeState.capture?.lifetime() ?: return
         val field = TextInputLayout(this)
         field.setBoxBackgroundMode(TextInputLayout.BOX_BACKGROUND_OUTLINE)
         field.setHint(getString(R.string.volume_range))
@@ -1556,9 +1584,7 @@ class MainActivity : AppCompatActivity(), BridgeState.Observer {
                         val requested = input.getText().toString().toInt()
                         if (requested < 0 || requested > 100) throw NumberFormatException()
                         if (!BridgeState.connected) return@OnClickListener
-                        BridgeState.volume = requested
-                        NativeSender.volume(requested)
-                        BridgeState.publish()
+                        BridgeState.capture?.setVolume(owner, requested)
                     } catch (e: NumberFormatException) {
                         toast(R.string.volume_invalid)
                     }

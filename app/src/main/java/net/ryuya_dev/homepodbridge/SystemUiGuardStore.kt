@@ -2,9 +2,9 @@ package net.ryuya_dev.homepodbridge
 
 import android.content.Context
 import android.content.SharedPreferences
-import android.net.Uri
 import android.os.Build
 import kotlin.math.max
+import net.ryuya_dev.homepodbridge.compat.DexKitProvider
 
 /**
  * モジュールアプリ側で SystemUI CrashGuard の状態と手動リセットエポックを同期管理するストア。
@@ -34,15 +34,12 @@ internal object SystemUiGuardStore {
     private const val KEY_HOST_VERSION = "blocked_host_version"
     private const val KEY_FINGERPRINT = "blocked_fingerprint"
 
-    private val resetWorker =
-        BackgroundExecutors.serial("HomePodGuardReset", daemon = true, idleMillis = 10_000L)
+    fun resetEpoch(context: Context): Long = preferences(context).getLong(KEY_RESET_EPOCH, 0L)
 
     fun preferences(context: Context): SharedPreferences =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    /**
-     * 保存済み状態を読み取り、モジュール・SystemUI・OS が更新されていればブロックを自動解除する。
-     */
+    /** 保存済み状態を読み取り、モジュール・SystemUI・OS が更新されていればブロックを自動解除する。 */
     fun read(context: Context): Status {
         val prefs = preferences(context)
         val currentHostVersion = currentSystemUiVersion(context)
@@ -108,19 +105,23 @@ internal object SystemUiGuardStore {
             .putInt(KEY_CRASH_COUNT, crashCount.coerceAtLeast(0))
             .putString(KEY_CAUSE, cause)
             .putLong(KEY_UPDATED_AT, System.currentTimeMillis())
-            .putInt(KEY_MODULE_VERSION, if (moduleVersion > 0) moduleVersion else BuildConfig.VERSION_CODE)
+            .putInt(
+                KEY_MODULE_VERSION,
+                if (moduleVersion > 0) moduleVersion else BuildConfig.VERSION_CODE,
+            )
             .putLong(KEY_HOST_VERSION, effectiveHostVersion)
             .putString(KEY_FINGERPRINT, effectiveFingerprint)
             .commit()
     }
 
     /**
-     * ユーザーの手動操作により `resetEpoch` を更新し、ブロック状態を同期解除 (`commit()`) する。
-     * あわせて DexKit キャッシュも非同期でリセットして再探索を促す。
+     * ユーザーの手動操作により `resetEpoch` を更新し、ブロック状態を同期解除 (`commit()`) する。 あわせて DexKit
+     * キャッシュも非同期でリセットして再探索を促す。
      */
     fun reset(context: Context): Long {
         val prefs = preferences(context)
-        val nextEpoch = nextResetEpoch(prefs.getLong(KEY_RESET_EPOCH, 0L), System.currentTimeMillis())
+        val nextEpoch =
+            nextResetEpoch(prefs.getLong(KEY_RESET_EPOCH, 0L), System.currentTimeMillis())
         prefs
             .edit()
             .putBoolean(KEY_BLOCKED, false)
@@ -132,17 +133,7 @@ internal object SystemUiGuardStore {
             .putLong(KEY_HOST_VERSION, currentSystemUiVersion(context))
             .putString(KEY_FINGERPRINT, Build.FINGERPRINT)
             .commit()
-        val appContext = context.applicationContext ?: context
-        resetWorker.execute {
-            runCatching {
-                appContext.contentResolver.call(
-                    Uri.parse("content://${BuildConfig.APPLICATION_ID}.dexkit/ready"),
-                    "reset",
-                    null,
-                    null,
-                )
-            }
-        }
+        DexKitProvider.requestReset()
         return nextEpoch
     }
 
@@ -155,7 +146,11 @@ internal object SystemUiGuardStore {
     ): Boolean {
         if (!status.blocked) return false
         if (currentModuleVersion > 0 && status.moduleVersion != currentModuleVersion) return true
-        if (currentHostVersion > 0L && status.hostVersion > 0L && status.hostVersion != currentHostVersion) {
+        if (
+            currentHostVersion > 0L &&
+                status.hostVersion > 0L &&
+                status.hostVersion != currentHostVersion
+        ) {
             return true
         }
         if (
@@ -172,8 +167,8 @@ internal object SystemUiGuardStore {
     internal fun nextResetEpoch(previousEpoch: Long, now: Long): Long =
         max(previousEpoch + 1L, now.coerceAtLeast(1L))
 
-    private fun currentSystemUiVersion(context: Context): Long =
-        runCatching {
-            context.packageManager.getPackageInfo("com.android.systemui", 0).longVersionCode
-        }.getOrDefault(0L)
+    private fun currentSystemUiVersion(context: Context): Long = runCatching {
+        context.packageManager.getPackageInfo("com.android.systemui", 0).longVersionCode
+    }
+        .getOrDefault(0L)
 }

@@ -1,17 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
-//
-// raop_log.h -- the log sink (ROADMAP m2) and a small "{}" formatter.
-// ----------------------------------------------------------------------------
-// the sender used to log through a host header. now the host hands it ONE
-// std::function and receives finished lines; an empty sink silences it. the
-// formatter is deliberately tiny (positional "{}" only, "{{" and "}}" escape a
-// brace) so the library needs neither <format> (gcc 13+ only) nor a
-// third-party library. it is what the sender's own log lines use; hosts are
-// free to ignore it.
+// ログの引数を順に {} へ埋め込む。二重の波括弧は文字として扱う。
 
 #include <functional>
-#include <sstream>
+#include <charconv>
+#include <cstdio>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -28,12 +21,18 @@ inline void appendArg(std::string& out, std::string_view v)   { out.append(v.dat
 inline void appendArg(std::string& out, const char* v)        { out += v ? v : "(null)"; }
 inline void appendArg(std::string& out, bool v)               { out += v ? "true" : "false"; }
 inline void appendArg(std::string& out, char v)               { out += v; }
-template <class T>
-inline void appendArg(std::string& out, const T& v) {
-    std::ostringstream os;
-    if constexpr (std::is_integral_v<T>) os << +v;   // promote: uint8_t prints as a number
-    else                                 os << v;
-    out += os.str();
+template <class T> requires std::is_integral_v<T>
+inline void appendArg(std::string& out, T value) {
+    char buffer[32];
+    const auto result = std::to_chars(buffer, buffer + sizeof(buffer), +value);
+    if (result.ec == std::errc{}) out.append(buffer, result.ptr);
+}
+
+inline void appendArg(std::string& out, double value) {
+    char buffer[48];
+    const int size = std::snprintf(buffer, sizeof(buffer), "%.6g", value);
+    if (size > 0 && static_cast<size_t>(size) < sizeof(buffer))
+        out.append(buffer, static_cast<size_t>(size));
 }
 
 inline void formatInto(std::string& out, std::string_view fmt) {
@@ -61,10 +60,9 @@ inline void formatInto(std::string& out, std::string_view fmt,
     }
 }
 
-} // namespace raop_detail
+}
 
-// raopFormat("{} of {}", 1, "two") -> "1 of two". surplus arguments are
-// ignored; a missing argument leaves the rest of the text as written.
+// 余分な引数は無視し、不足時は残りの文字列をそのまま保持する。
 template <class... A>
 inline std::string raopFormat(std::string_view fmt, const A&... a) {
     std::string out;
@@ -73,4 +71,4 @@ inline std::string raopFormat(std::string_view fmt, const A&... a) {
     return out;
 }
 
-} // namespace fxchain
+}

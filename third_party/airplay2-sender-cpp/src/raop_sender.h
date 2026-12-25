@@ -364,6 +364,7 @@ private:
     void startAudioClock_();
     void scheduleAudio_();
     void sendAudioPacket_();
+    static void writePcm_(const int16_t* frames, size_t sampleCount, uint8_t* out);
     void encodeAlacFrameInto_(const int16_t* frames, int nFrames, std::string& out); // #90 ALAC
     size_t fillFrames_(int16_t* dst, size_t want); // ring -> 44.1 kHz frames
     void sendSyncPacket_(bool first);

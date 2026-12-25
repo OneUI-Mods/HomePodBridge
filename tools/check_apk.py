@@ -48,10 +48,11 @@ def check(apk):
         assert properties["targetApiVersion"] == "102" and properties["autoHotReload"] == "true"
         assert "assets/xposed_init" not in archive.namelist()
         assert "Apache License" in archive.read("assets/licenses.txt").decode()
-        for abi in ("arm64-v8a", "x86_64"):
-            assert f"lib/{abi}/libhomepod_bridge.so" in archive.namelist()
-            assert f"lib/{abi}/libhomepod_hal.so" in archive.namelist()
-            assert f"lib/{abi}/libhomepod_fmq_probe.so" in archive.namelist()
+        expected = {f"lib/arm64-v8a/lib{name}.so" for name in (
+            "homepod_bridge", "dexkit", "homepod_fmq_probe", "homepod_hal", "homepod_period_tool",
+        )}
+        native = [name for name in archive.namelist() if name.startswith("lib/") and name.endswith(".so")]
+        assert sorted(native) == sorted(expected), f"Unexpected native libraries: {native}"
         for name in archive.namelist():
             assert ".signing" not in name and not name.endswith((".keystore", ".p12"))
             if name.endswith(".dex"):

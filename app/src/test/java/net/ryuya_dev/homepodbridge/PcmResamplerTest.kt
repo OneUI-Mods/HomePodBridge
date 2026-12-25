@@ -16,6 +16,24 @@ import org.junit.Test
 /** [PcmResampler] の 48000 Hz → 44100 Hz 変換精度とブロック境界連続性を検証する。 */
 class PcmResamplerTest {
     @Test
+    fun reusesLittleEndianViewWithoutChangingTheInputCursor() {
+        val resampler = PcmResampler(48000)
+        val input = ByteBuffer.allocateDirect(64).order(ByteOrder.BIG_ENDIAN)
+        input.position(3).limit(12)
+        val view = resampler.inputView(input)
+        val output = ByteBuffer.allocateDirect(resampler.maxOutputBytes(64))
+        repeat(50) {
+            resampler.process(input, if (it % 2 == 0) 8 else 64, output)
+            assertTrue(view === resampler.inputView(input))
+            assertEquals(ByteOrder.LITTLE_ENDIAN, view.order())
+            assertEquals(3, input.position())
+            assertEquals(12, input.limit())
+            assertEquals(ByteOrder.BIG_ENDIAN, input.order())
+        }
+        assertTrue(view !== resampler.inputView(ByteBuffer.allocateDirect(64)))
+    }
+
+    @Test
     fun timedPipeReceivesEveryResampledBlockIncludingFractionalFrameCarry() {
         for (blockMs in listOf(2, 3, 7)) {
             val settings = StreamSettings(false, 150, blockMs, 1500)
@@ -70,7 +88,9 @@ class PcmResamplerTest {
         // 1秒分（48000フレーム）を 480フレーム(10ms) ずつ100回に分けて投入する
         val blockFrames = 480
         val input = ByteBuffer.allocateDirect(blockFrames * 4).order(ByteOrder.LITTLE_ENDIAN)
-        val output = ByteBuffer.allocateDirect(resampler.maxOutputBytes(blockFrames * 4)).order(ByteOrder.LITTLE_ENDIAN)
+        val output =
+            ByteBuffer.allocateDirect(resampler.maxOutputBytes(blockFrames * 4))
+                .order(ByteOrder.LITTLE_ENDIAN)
 
         var totalOutFrames = 0
         var sampleIndex = 0
@@ -78,7 +98,8 @@ class PcmResamplerTest {
         for (block in 0 until 100) {
             input.clear()
             for (i in 0 until blockFrames) {
-                val sample = (sin(2.0 * PI * freq * sampleIndex / 48000.0) * 16000.0).toInt().toShort()
+                val sample =
+                    (sin(2.0 * PI * freq * sampleIndex / 48000.0) * 16000.0).toInt().toShort()
                 input.putShort(sample)
                 input.putShort((-sample).toShort())
                 sampleIndex++
@@ -97,7 +118,9 @@ class PcmResamplerTest {
         val resampler = PcmResampler(48000, 44100)
         val blockFrames = 240
         val input = ByteBuffer.allocateDirect(blockFrames * 4).order(ByteOrder.LITTLE_ENDIAN)
-        val output = ByteBuffer.allocateDirect(resampler.maxOutputBytes(blockFrames * 4)).order(ByteOrder.LITTLE_ENDIAN)
+        val output =
+            ByteBuffer.allocateDirect(resampler.maxOutputBytes(blockFrames * 4))
+                .order(ByteOrder.LITTLE_ENDIAN)
         for (i in 0 until blockFrames) {
             input.putShort(12345)
             input.putShort(-23456)

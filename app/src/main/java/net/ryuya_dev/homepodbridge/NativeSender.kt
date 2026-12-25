@@ -28,7 +28,7 @@ object NativeSender {
         adaptiveBuffer: Boolean,
         networkPriority: Boolean,
         awaitCapture: Boolean,
-    )
+    ): Long
 
     @JvmStatic external fun write(pcm: ByteBuffer?, byteCount: Int): Boolean
 
@@ -46,13 +46,15 @@ object NativeSender {
 
     @JvmStatic external fun pipeline(): LongArray?
 
-    @JvmStatic external fun volume(volume: Int)
+    @JvmStatic external fun volume(instance: Long, volume: Int): Boolean
+
+    @JvmStatic external fun cancel(instance: Long)
 
     @JvmStatic external fun metadataStatus(): LongArray?
 
     @JvmStatic external fun instanceId(): Long
 
-    // Text bytes are standard UTF-8, including non-BMP song names; never JNI modified UTF-8.
+    // 補助文字を含む曲名も標準 UTF-8 で渡す。
     @JvmStatic
     external fun nowPlaying(
         instance: Long,

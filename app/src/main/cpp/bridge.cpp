@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <jni.h>
 #include <android/log.h>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <charconv>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <span>
@@ -30,14 +33,14 @@ struct Engine {
     std::optional<NowPlaying> metadata;
     fxchain::RingBuffer<int16_t> ring{1u << 16};
     std::atomic<bool> stop{false};
-    std::atomic<int> state{1}; // connecting, 2=RECORD accepted, negative=failure
+    std::atomic<int> state{1}; // 1 は接続中、2 は初期ミュート確認と入力準備の完了、負数は失敗。
     std::atomic<int> volume{-1};
     std::atomic<jlong> preparedAt{0};
     std::atomic<bool> inputReady{false};
     std::mutex diagnosticMutex;
     std::string diagnostic;
-    jint timing[8] = {0, 0, -1, 0, 0, 0, -1, 0}; // requested / effective target / reported minimum / fallback
-    jint rejection[2] = {0, 0}; // receiver stream response / terminal refusal
+    jint timing[8] = {0, 0, -1, 0, 0, 0, -1, 0}; // 要求値、実効目標、受信機の最小値、互換設定など。
+    jint rejection[2] = {0, 0}; // 受信機の応答と最終拒否の有無。
     jlong network[17] = {0,0,0,-1,-1,0,-1,-1,-1,0,-1,-1,0,0,0,0,0};
     jlong metadataStatus[3] = {0, 0, 0};
     uint64_t metadataApplied = 0;
@@ -73,48 +76,55 @@ struct Engine {
 std::string formatStatistics(const Engine::StatisticsSnapshot& s) {
     if (!s.valid) return {};
     std::string out;
-    out.reserve(1024);
-    out += "packetFrames=" + std::to_string(s.packetFrames)
-        + " rawPcm=" + std::to_string(s.rawPcm ? 1 : 0)
-        + " llvad=" + std::to_string(s.nonMediaLowLatency ? 1 : 0)
-        + " queueFrames=" + std::to_string(s.queueFrames)
-        + " requestedLatencyMs=" + std::to_string(s.timing[0])
-        + " targetLatencyMs=" + std::to_string(s.timing[1])
-        + " receiverMinimumMs=" + std::to_string(s.timing[2])
-        + " advertisedMinimumMs=" + std::to_string(s.timing[4])
-        + " advertisedMaximumMs=" + std::to_string(s.timing[5])
-        + " receiverMaximumMs=" + std::to_string(s.timing[6])
-        + " independentTiming=" + std::to_string(s.timing[7])
-        + " latencyCompatibility=" + std::to_string(s.timing[3])
-        + " underrunFrames=" + std::to_string(s.underrunFrames)
-        + " bufferingFrames=" + std::to_string(s.bufferingFrames)
-        + " rebuffers=" + std::to_string(s.rebuffers)
-        + " adaptiveReserveFrames=" + std::to_string(s.adaptiveReserveFrames)
-        + " adaptiveChanges=" + std::to_string(s.adaptiveChanges)
-        + " trimmedSilentFrames=" + std::to_string(s.trimmedSilentFrames)
-        + " backpressure=" + std::to_string(s.backpressure)
-        + " rawAudioBytes=" + std::to_string(s.rawAudioBytes)
-        + " encodedAudioBytes=" + std::to_string(s.encodedAudioBytes)
-        + " maximumEncodeMicros=" + std::to_string(s.maximumEncodeMicros)
-        + " minimumHandoffLeadMicros=" + std::to_string(s.minimumHandoffLeadMicros)
-        + " lastHandoffLeadMicros=" + std::to_string(s.lastHandoffLeadMicros)
-        + " lateHandoffPackets=" + std::to_string(s.lateHandoffPackets)
-        + " measuredHandoffPackets=" + std::to_string(s.measuredHandoffPackets)
-        + " udpSends=" + std::to_string(s.network[0])
-        + " udpErrors=" + std::to_string(s.network[1])
-        + " sendCallMaxUs=" + std::to_string(s.network[2])
-        + " udpOutQueueBytes=" + std::to_string(s.network[3])
-        + " txSamples=" + std::to_string(s.network[5])
-        + " callToDriverP95Us=" + std::to_string(s.network[7])
-        + " schedulerToDriverP95Us=" + std::to_string(s.network[8])
-        + " priorityRequested=" + std::to_string(s.network[9])
-        + " socketTos=" + std::to_string(s.network[10])
-        + " socketPriority=" + std::to_string(s.network[11])
-        + " resendRequested=" + std::to_string(s.network[14])
-        + " resendServed=" + std::to_string(s.network[15])
-        + " resendMissing=" + std::to_string(s.network[16]);
+    out.reserve(1536);
+    const auto append = [&out](const char* key, auto value) {
+        char buffer[32];
+        const auto result = std::to_chars(buffer, buffer + sizeof(buffer), value);
+        out += key;
+        if (result.ec == std::errc{}) out.append(buffer, result.ptr);
+    };
+    append("packetFrames=", s.packetFrames);
+    append(" rawPcm=", s.rawPcm ? 1 : 0);
+    append(" llvad=", s.nonMediaLowLatency ? 1 : 0);
+    append(" queueFrames=", s.queueFrames);
+    append(" requestedLatencyMs=", s.timing[0]);
+    append(" targetLatencyMs=", s.timing[1]);
+    append(" receiverMinimumMs=", s.timing[2]);
+    append(" advertisedMinimumMs=", s.timing[4]);
+    append(" advertisedMaximumMs=", s.timing[5]);
+    append(" receiverMaximumMs=", s.timing[6]);
+    append(" independentTiming=", s.timing[7]);
+    append(" latencyCompatibility=", s.timing[3]);
+    append(" underrunFrames=", s.underrunFrames);
+    append(" bufferingFrames=", s.bufferingFrames);
+    append(" rebuffers=", s.rebuffers);
+    append(" adaptiveReserveFrames=", s.adaptiveReserveFrames);
+    append(" adaptiveChanges=", s.adaptiveChanges);
+    append(" trimmedSilentFrames=", s.trimmedSilentFrames);
+    append(" backpressure=", s.backpressure);
+    append(" rawAudioBytes=", s.rawAudioBytes);
+    append(" encodedAudioBytes=", s.encodedAudioBytes);
+    append(" maximumEncodeMicros=", s.maximumEncodeMicros);
+    append(" minimumHandoffLeadMicros=", s.minimumHandoffLeadMicros);
+    append(" lastHandoffLeadMicros=", s.lastHandoffLeadMicros);
+    append(" lateHandoffPackets=", s.lateHandoffPackets);
+    append(" measuredHandoffPackets=", s.measuredHandoffPackets);
+    append(" udpSends=", s.network[0]);
+    append(" udpErrors=", s.network[1]);
+    append(" sendCallMaxUs=", s.network[2]);
+    append(" udpOutQueueBytes=", s.network[3]);
+    append(" txSamples=", s.network[5]);
+    append(" callToDriverP95Us=", s.network[7]);
+    append(" schedulerToDriverP95Us=", s.network[8]);
+    append(" priorityRequested=", s.network[9]);
+    append(" socketTos=", s.network[10]);
+    append(" socketPriority=", s.network[11]);
+    append(" resendRequested=", s.network[14]);
+    append(" resendServed=", s.network[15]);
+    append(" resendMissing=", s.network[16]);
     return out;
 }
+std::mutex lifecycleMutex;
 std::mutex engineMutex;
 std::shared_ptr<Engine> current;
 std::mutex codecProbeMutex;
@@ -125,37 +135,35 @@ std::shared_ptr<Engine> getEngine() {
     return current;
 }
 std::string utf(JNIEnv* env, jstring value) {
+    if (!value || env->ExceptionCheck()) return {};
     const char* text = env->GetStringUTFChars(value, nullptr);
     if (!text) return {};
-    std::string result(text);
-    env->ReleaseStringUTFChars(value, text);
-    return result;
+    const auto release = [env, value](const char* chars) { env->ReleaseStringUTFChars(value, chars); };
+    std::unique_ptr<const char, decltype(release)> held(text, release);
+    return std::string(text);
 }
 void closeEngine() {
-    std::shared_ptr<Engine> old;
-    {
-        std::lock_guard<std::mutex> lock(engineMutex);
-        old = std::move(current);
-    }
-    if (old) {
-        old->stop.store(true);
-        if (old->worker.joinable()) old->worker.join();
-    }
+    // 終了を待つ間も診断や停止要求を妨げず、待機失敗時にもスレッドを破棄しない。
+    auto old = getEngine();
+    if (!old) return;
+    old->stop.store(true);
+    if (old->worker.joinable()) old->worker.join();
+    std::lock_guard<std::mutex> lock(engineMutex);
+    current.reset();
 }
 }
 
-extern "C" JNIEXPORT void JNICALL
+extern "C" JNIEXPORT jlong JNICALL
 Java_net_ryuya_1dev_homepodbridge_NativeSender_start(JNIEnv* env, jclass, jstring host,
-        jint port, jstring name, jstring deviceId, jstring identity, jint volumeLimit, jint bufferMs, jint latencyMs, jboolean independentTiming, jint receiverMinimumMs, jint receiverMaximumMs, jint packetFrames, jboolean compressedAudio, jboolean preferRawPcm, jboolean nonMediaLowLatency, jboolean adaptiveBuffer, jboolean networkPriority, jboolean awaitCapture) {
+        jint port, jstring name, jstring deviceId, jstring identity, jint volumeLimit, jint bufferMs, jint latencyMs, jboolean independentTiming, jint receiverMinimumMs, jint receiverMaximumMs, jint packetFrames, jboolean compressedAudio, jboolean preferRawPcm, jboolean nonMediaLowLatency, jboolean adaptiveBuffer, jboolean networkPriority, jboolean awaitCapture) try {
+    std::lock_guard<std::mutex> lifecycle(lifecycleMutex);
     closeEngine();
     auto engine = std::make_shared<Engine>();
     auto ip = utf(env, host), label = utf(env, name), id = utf(env, deviceId);
     auto sourceId = utf(env, identity);
-    if (env->ExceptionCheck()) return;
-    {
-        std::lock_guard<std::mutex> lock(engineMutex);
-        current = engine;
-    }
+    if (env->ExceptionCheck() || ip.empty() || sourceId.empty()) return 0;
+    // スレッド生成が失敗したエンジンを公開しない。
+    std::lock_guard<std::mutex> publication(engineMutex);
     engine->worker = std::thread([engine, ip, label, id, sourceId, port, volumeLimit, bufferMs, latencyMs, independentTiming, receiverMinimumMs, receiverMaximumMs, packetFrames, compressedAudio, preferRawPcm, nonMediaLowLatency, adaptiveBuffer, networkPriority, awaitCapture] {
         try {
             // 純粋なC++送信スレッドに専用名を付け、タイマースラックを1nsへ短縮する（root時はSCHED_FIFO昇格対象となる）
@@ -177,7 +185,7 @@ Java_net_ryuya_1dev_homepodbridge_NativeSender_start(JNIEnv* env, jclass, jstrin
                 engine->state.store(ok ? 2 : -1);
             };
             events.closed = [engine] {
-                // The sender also calls closed after reporting a failed startup.
+                // 起動失敗を通知した後の切断でも失敗理由を保持する。
                 if (engine->state.load() < 0) return;
                 __android_log_write(ANDROID_LOG_WARN, "HomePodBridge", "AirPlay connection closed by receiver");
                 engine->state.store(-2);
@@ -216,8 +224,7 @@ Java_net_ryuya_1dev_homepodbridge_NativeSender_start(JNIEnv* env, jclass, jstrin
             auto nextStatistics = std::chrono::steady_clock::now();
             while (!engine->stop.load() && engine->state.load() > 0) {
                 if(engine->inputReady.exchange(false))sender.releaseInput();
-                // At most one latest update, consumed on this sender's own thread. Never block audio
-                // behind Binder/bitmap work and never apply a previous connection's callback.
+                // 送信スレッドでは待たずに、この接続の最新の一件だけを取り込む。
                 if (engine->state.load() == 2) {
                     std::optional<NowPlaying> metadata;
                     {
@@ -295,52 +302,64 @@ Java_net_ryuya_1dev_homepodbridge_NativeSender_start(JNIEnv* env, jclass, jstrin
                     nextStatistics = now + std::chrono::seconds(1);
                 }
             }
-            // Clear this receiver's last track on deliberate disconnect before the flushed TEARDOWN.
+            // 明示的な切断では受信機の曲情報を終了通知の前に消去する。
             if (engine->metadataApplied > 0 && engine->state.load() == 2)
                 sender.setNowPlaying("", "", "");
             sender.stop();
         } catch (const std::exception& error) {
-            { std::lock_guard<std::mutex> lock(engine->diagnosticMutex); engine->diagnostic += std::string("Exception: ") + error.what() + "\n"; }
             engine->state.store(-4);
+            __android_log_write(ANDROID_LOG_WARN, "HomePodBridge", error.what());
         } catch (...) {
-            { std::lock_guard<std::mutex> lock(engine->diagnosticMutex); engine->diagnostic += "Unknown native exception\n"; }
             engine->state.store(-4);
         }
     });
-}
+    current = engine;
+    return engine->instance;
+} catch (...) { return 0; }
 
 extern "C" JNIEXPORT jboolean JNICALL
-Java_net_ryuya_1dev_homepodbridge_NativeSender_write(JNIEnv* env, jclass, jobject pcm, jint count) {
+Java_net_ryuya_1dev_homepodbridge_NativeSender_write(JNIEnv* env, jclass, jobject pcm, jint count) try {
     auto engine = getEngine();
-    if (!engine || !pcm || count <= 0 || count % 4 || count > env->GetDirectBufferCapacity(pcm)) return JNI_FALSE;
+    if (!engine || engine->stop.load() || !pcm || count <= 0 || count % 4 || count > env->GetDirectBufferCapacity(pcm)) return JNI_FALSE;
     auto* samples = static_cast<const int16_t*>(env->GetDirectBufferAddress(pcm));
     if (!samples || reinterpret_cast<uintptr_t>(samples) % alignof(int16_t)) return JNI_FALSE;
     if (engine->ring.tryPush(std::span<const int16_t>(samples, static_cast<size_t>(count) / 2))) return JNI_TRUE;
     ++engine->backpressure;
     return JNI_FALSE;
-}
+} catch (...) { return JNI_FALSE; }
 extern "C" JNIEXPORT jint JNICALL
-Java_net_ryuya_1dev_homepodbridge_NativeSender_state(JNIEnv*, jclass) {
+Java_net_ryuya_1dev_homepodbridge_NativeSender_state(JNIEnv*, jclass) try {
     auto engine = getEngine();
     return engine ? engine->state.load() : 0;
-}
+} catch (...) { return -4; }
 extern "C" JNIEXPORT jlong JNICALL
-Java_net_ryuya_1dev_homepodbridge_NativeSender_preparedAtNanos(JNIEnv*, jclass) {
+Java_net_ryuya_1dev_homepodbridge_NativeSender_preparedAtNanos(JNIEnv*, jclass) try {
     auto engine=getEngine();return engine?engine->preparedAt.load():0;
-}
+} catch (...) { return 0; }
 extern "C" JNIEXPORT void JNICALL
-Java_net_ryuya_1dev_homepodbridge_NativeSender_inputReady(JNIEnv*, jclass) {
+Java_net_ryuya_1dev_homepodbridge_NativeSender_inputReady(JNIEnv*, jclass) try {
     auto engine=getEngine();if(engine)engine->inputReady.store(true);
-}
-extern "C" JNIEXPORT void JNICALL
-Java_net_ryuya_1dev_homepodbridge_NativeSender_volume(JNIEnv*, jclass, jint volume) {
+} catch (...) {}
+extern "C" JNIEXPORT jboolean JNICALL
+Java_net_ryuya_1dev_homepodbridge_NativeSender_volume(JNIEnv*, jclass, jlong instance, jint volume) try {
     auto engine = getEngine();
-    if (engine) engine->volume.store(std::max(0, std::min(100, static_cast<int>(volume))));
-}
+    if (!engine || engine->instance != instance || engine->stop.load() || engine->state.load() != 2)
+        return JNI_FALSE;
+    engine->volume.store(std::clamp(static_cast<int>(volume), 0, 100));
+    return JNI_TRUE;
+} catch (...) { return JNI_FALSE; }
 extern "C" JNIEXPORT void JNICALL
-Java_net_ryuya_1dev_homepodbridge_NativeSender_stop(JNIEnv*, jclass) { closeEngine(); }
+Java_net_ryuya_1dev_homepodbridge_NativeSender_cancel(JNIEnv*, jclass, jlong instance) try {
+    auto engine = getEngine();
+    if (engine && engine->instance == instance) engine->stop.store(true);
+} catch (...) {}
+extern "C" JNIEXPORT void JNICALL
+Java_net_ryuya_1dev_homepodbridge_NativeSender_stop(JNIEnv*, jclass) try {
+    std::lock_guard<std::mutex> lifecycle(lifecycleMutex);
+    closeEngine();
+} catch (...) {}
 extern "C" JNIEXPORT jintArray JNICALL
-Java_net_ryuya_1dev_homepodbridge_NativeSender_timing(JNIEnv* env, jclass) {
+Java_net_ryuya_1dev_homepodbridge_NativeSender_timing(JNIEnv* env, jclass) try {
     auto engine = getEngine();
     if (!engine) return nullptr;
     jintArray result = env->NewIntArray(8);
@@ -348,9 +367,9 @@ Java_net_ryuya_1dev_homepodbridge_NativeSender_timing(JNIEnv* env, jclass) {
     std::lock_guard<std::mutex> lock(engine->diagnosticMutex);
     env->SetIntArrayRegion(result, 0, 8, engine->timing);
     return result;
-}
+} catch (...) { return nullptr; }
 extern "C" JNIEXPORT jintArray JNICALL
-Java_net_ryuya_1dev_homepodbridge_NativeSender_receiverRejection(JNIEnv* env, jclass) {
+Java_net_ryuya_1dev_homepodbridge_NativeSender_receiverRejection(JNIEnv* env, jclass) try {
     auto engine = getEngine();
     if (!engine) return nullptr;
     auto result = env->NewIntArray(2);
@@ -358,16 +377,16 @@ Java_net_ryuya_1dev_homepodbridge_NativeSender_receiverRejection(JNIEnv* env, jc
     std::lock_guard<std::mutex> lock(engine->diagnosticMutex);
     env->SetIntArrayRegion(result, 0, 2, engine->rejection);
     return result;
-}
+} catch (...) { return nullptr; }
 extern "C" JNIEXPORT jlongArray JNICALL
-Java_net_ryuya_1dev_homepodbridge_NativeSender_network(JNIEnv* env, jclass) {
+Java_net_ryuya_1dev_homepodbridge_NativeSender_network(JNIEnv* env, jclass) try {
     auto engine=getEngine();if(!engine)return nullptr;
     auto result=env->NewLongArray(17);if(!result)return nullptr;
     std::lock_guard<std::mutex> lock(engine->diagnosticMutex);
     env->SetLongArrayRegion(result,0,17,engine->network);return result;
-}
+} catch (...) { return nullptr; }
 extern "C" JNIEXPORT jstring JNICALL
-Java_net_ryuya_1dev_homepodbridge_NativeSender_diagnostic(JNIEnv* env, jclass) {
+Java_net_ryuya_1dev_homepodbridge_NativeSender_diagnostic(JNIEnv* env, jclass) try {
     auto engine = getEngine();
     if (!engine) return env->NewStringUTF("No sender instance");
     std::string diag;
@@ -379,10 +398,10 @@ Java_net_ryuya_1dev_homepodbridge_NativeSender_diagnostic(JNIEnv* env, jclass) {
     }
     std::string result = diag + "\n" + formatStatistics(snap);
     return env->NewStringUTF(result.c_str());
-}
+} catch (...) { return nullptr; }
 
 extern "C" JNIEXPORT jlongArray JNICALL
-Java_net_ryuya_1dev_homepodbridge_NativeSender_pipeline(JNIEnv* env, jclass) {
+Java_net_ryuya_1dev_homepodbridge_NativeSender_pipeline(JNIEnv* env, jclass) try {
     auto engine = getEngine();
     if (!engine) return nullptr;
     auto result = env->NewLongArray(13);
@@ -390,46 +409,49 @@ Java_net_ryuya_1dev_homepodbridge_NativeSender_pipeline(JNIEnv* env, jclass) {
     std::lock_guard<std::mutex> lock(engine->diagnosticMutex);
     env->SetLongArrayRegion(result, 0, 13, engine->pipeline);
     return result;
-}
+} catch (...) { return nullptr; }
 
-// DUMP-protected Java diagnostics use fixed-zero PCM only. No receiver, socket or audio output.
+// DUMP 権限で保護した診断では無音の PCM だけを処理し、ネットワーク送信や再生は行わない。
 extern "C" JNIEXPORT jboolean JNICALL
-Java_net_ryuya_1dev_homepodbridge_NativeSender_openZeroCodecProbe(JNIEnv*,jclass) {
+Java_net_ryuya_1dev_homepodbridge_NativeSender_openZeroCodecProbe(JNIEnv*,jclass) try {
     std::lock_guard<std::mutex> lock(codecProbeMutex);
     if(codecProbe) return JNI_FALSE;
-    try { codecProbe=std::make_unique<fxchain::LosslessAlacEncoder>();return JNI_TRUE; }
-    catch(...) {return JNI_FALSE;}
-}
+    codecProbe = std::make_unique<fxchain::LosslessAlacEncoder>();
+    return JNI_TRUE;
+} catch (...) { return JNI_FALSE; }
 extern "C" JNIEXPORT jlongArray JNICALL
-Java_net_ryuya_1dev_homepodbridge_NativeSender_encodeZeroProbe(JNIEnv* env,jclass,jobject buffer,jint frames) {
+Java_net_ryuya_1dev_homepodbridge_NativeSender_encodeZeroProbe(JNIEnv* env,jclass,jobject buffer,jint frames) try {
     if(!buffer || (frames!=88 && frames!=352) || env->GetDirectBufferCapacity(buffer)<frames*4) return nullptr;
     auto* data=static_cast<const int16_t*>(env->GetDirectBufferAddress(buffer));
     if(!data || reinterpret_cast<uintptr_t>(data)%alignof(int16_t)
         || std::any_of(data,data+frames*2,[](int16_t sample){return sample!=0;})) return nullptr;
     std::lock_guard<std::mutex> lock(codecProbeMutex);
     if(!codecProbe) return nullptr;
-    try {
-        auto start=std::chrono::steady_clock::now();auto encoded=codecProbe->encode(data,static_cast<uint32_t>(frames));
-        if(encoded.empty()) return nullptr;
-        jlong values[]={std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-start).count(),jlong(encoded.size())};
-        auto result=env->NewLongArray(2);if(result) env->SetLongArrayRegion(result,0,2,values);return result;
-    } catch(...) {return nullptr;}
-}
+    const auto start = std::chrono::steady_clock::now();
+    const auto encoded = codecProbe->encode(data, static_cast<uint32_t>(frames));
+    if (encoded.empty()) return nullptr;
+    const auto duration = std::chrono::steady_clock::now() - start;
+    const jlong values[] = {std::chrono::duration_cast<std::chrono::microseconds>(duration).count(),
+                            static_cast<jlong>(encoded.size())};
+    auto result = env->NewLongArray(2);
+    if (result) env->SetLongArrayRegion(result, 0, 2, values);
+    return result;
+} catch (...) { return nullptr; }
 extern "C" JNIEXPORT void JNICALL
-Java_net_ryuya_1dev_homepodbridge_NativeSender_closeZeroCodecProbe(JNIEnv*,jclass) {
+Java_net_ryuya_1dev_homepodbridge_NativeSender_closeZeroCodecProbe(JNIEnv*,jclass) try {
     std::lock_guard<std::mutex> lock(codecProbeMutex);codecProbe.reset();
-}
+} catch (...) {}
 
 extern "C" JNIEXPORT jlong JNICALL
-Java_net_ryuya_1dev_homepodbridge_NativeSender_instanceId(JNIEnv*, jclass) {
+Java_net_ryuya_1dev_homepodbridge_NativeSender_instanceId(JNIEnv*, jclass) try {
     auto engine = getEngine();
     return engine ? engine->instance : 0;
-}
+} catch (...) { return 0; }
 
 extern "C" JNIEXPORT void JNICALL
 Java_net_ryuya_1dev_homepodbridge_NativeSender_nowPlaying(JNIEnv* env, jclass, jlong instance,
         jbyteArray title, jbyteArray artist, jbyteArray album, jbyteArray artwork,
-        jlong positionMs, jlong durationMs) {
+        jlong positionMs, jlong durationMs) try {
     auto engine = getEngine();
     if (!engine || engine->instance != instance || engine->stop.load()) return;
     if (!title || !artist || !album || !artwork || env->GetArrayLength(title) > 4096 ||
@@ -445,14 +467,14 @@ Java_net_ryuya_1dev_homepodbridge_NativeSender_nowPlaying(JNIEnv* env, jclass, j
     if (env->ExceptionCheck()) return;
     std::lock_guard<std::mutex> lock(engine->metadataMutex);
     engine->metadata = std::move(metadata);
-}
+} catch (...) {}
 
 extern "C" JNIEXPORT jlongArray JNICALL
-Java_net_ryuya_1dev_homepodbridge_NativeSender_metadataStatus(JNIEnv* env, jclass) {
+Java_net_ryuya_1dev_homepodbridge_NativeSender_metadataStatus(JNIEnv* env, jclass) try {
     auto engine = getEngine();
     if (!engine) return nullptr;
     std::lock_guard<std::mutex> lock(engine->diagnosticMutex);
     auto result = env->NewLongArray(3);
     if (result) env->SetLongArrayRegion(result, 0, 3, engine->metadataStatus);
     return result;
-}
+} catch (...) { return nullptr; }

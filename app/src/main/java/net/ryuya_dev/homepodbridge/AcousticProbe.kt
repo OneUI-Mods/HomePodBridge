@@ -27,7 +27,7 @@ import kotlin.math.min
 import org.json.JSONArray
 import org.json.JSONObject
 
-/* Explicit DUMP-only acoustic diagnostic. Mic samples are never forwarded or stored on disk. */
+/* DUMP 権限が必要な音響診断。マイクのサンプルを転送したりディスクへ保存したりしない。 */
 class AcousticProbe(
     context: Context,
     volume: Int,
@@ -88,8 +88,13 @@ class AcousticProbe(
             stop()
             return
         }
-        recording = Thread(Runnable { this.record() }, "HomePod-acoustic-mic")
-        recording!!.start()
+        if (stopping.get()) return
+        try {
+            recording = Thread({ record() }, "HomePod-acoustic-mic").also { it.start() }
+        } catch (error: Throwable) {
+            failure = error.javaClass.simpleName
+            stop()
+        }
     }
 
     private fun ownsConnection(): Boolean {
@@ -98,7 +103,7 @@ class AcousticProbe(
             BridgeState.capture!!.lifetime() === lifetime
     }
 
-    // Invoked only after the dedicated zero-only capture record is cleared, on its capture worker.
+    // 専用のキャプチャワーカーで録音バッファを無音にした後だけ呼び出す。
     fun render(pcm: ByteBuffer, bytes: Int) {
         pending = -1
         if (!armed || stopping.get() || System.nanoTime() < armedAt) return
@@ -136,6 +141,7 @@ class AcousticProbe(
     private fun record() {
         var mic: AudioRecord? = null
         try {
+            if (stopping.get()) return
             Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
             if (
                 context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
@@ -175,11 +181,13 @@ class AcousticProbe(
                     .setBufferSizeInBytes(max(minimum, AcousticProbe.MIC_RATE * 2 / 5))
                     .build()
             check(mic.getState() == AudioRecord.STATE_INITIALIZED) { "Microphone unavailable" }
+            if (stopping.get()) return
             mic.startRecording()
             check(mic.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) {
                 "Microphone did not start"
             }
             startedAt = System.nanoTime()
+            if (stopping.get()) return
             if (phone != null) phone!!.arm(startedAt)
             main.post(
                 Runnable {
@@ -188,11 +196,11 @@ class AcousticProbe(
                         stop()
                         return@Runnable
                     }
-                    // This limit is only for this explicit diagnostic; ordinary app volume remains
-                    // 0..100.
-                    BridgeState.volume = volume
-                    NativeSender.volume(volume)
-                    BridgeState.publish()
+                    if (BridgeState.capture?.setVolume(lifetime, volume) != true) {
+                        failure = "Session changed before signal"
+                        stop()
+                        return@Runnable
+                    }
                     armedAt = System.nanoTime() + 750000000L
                     armed = true
                     status.accept(
@@ -242,21 +250,19 @@ class AcousticProbe(
             if (mic != null) {
                 try {
                     mic.stop()
-                } catch (ignored: IllegalStateException) {}
-                mic.release()
+                } catch (_: RuntimeException) {}
+                releaseCaptureResource { mic.release() }
             }
-            if (phone != null) phone!!.close()
+            releaseCaptureResource { phone?.close() }
             AcousticProbe.current.compareAndSet(this, null)
             samples.finish()
             finished = true
             main.post(
                 Runnable {
                     if (ownsConnection()) {
-                        NativeSender.volume(0)
-                        BridgeState.volume = 0
-                        BridgeState.publish()
+                        BridgeState.capture?.setVolume(lifetime, 0)
                     }
-                    // Give the sender worker time to process the mute before orderly teardown.
+                    // 切断前に送信ワーカーがミュートを処理する時間を確保する。
                     main.postDelayed(
                         Runnable {
                             status.accept(
@@ -285,9 +291,7 @@ class AcousticProbe(
         armed = false
         AcousticProbe.current.compareAndSet(this, null)
         if (ownsConnection()) {
-            NativeSender.volume(0)
-            BridgeState.volume = 0
-            BridgeState.publish()
+            BridgeState.capture?.setVolume(lifetime, 0)
         }
         if (recording == null) {
             finished = true

@@ -5,6 +5,7 @@ import android.database.ContentObserver
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import dev.ryuya.xposedkit.UnlockGate
 import java.io.File
 import java.lang.reflect.Field
 import java.lang.reflect.Member
@@ -13,10 +14,7 @@ import java.util.WeakHashMap
 import net.ryuya_dev.homepodbridge.BackgroundExecutors
 import net.ryuya_dev.homepodbridge.BuildConfig
 
-/**
- * APK 単位で検証済みのシンボルキャッシュを使ってリフレクションを解決する。
- * フックコールバック内では DexKit ブリッジ生成や Binder 呼び出しを一切行わない。
- */
+/** APK 単位で検証済みのシンボルキャッシュを使ってリフレクションを解決する。 フックコールバック内では DexKit ブリッジ生成や Binder 呼び出しを一切行わない。 */
 object DexSymbols {
     internal data class Group(
         val paths: List<String>,
@@ -105,9 +103,7 @@ object DexSymbols {
         action()
     }
 
-    /**
-     * 記録済み契約がすべて成立した場合にのみ、完全一致バージョンゲートを解除する。
-     */
+    /** 記録済み契約がすべて成立した場合にのみ、完全一致バージョンゲートを解除する。 */
     fun provenTarget(loader: ClassLoader?): Boolean {
         if (!prepared) return false
         val data = group(loader)?.bindings ?: return false
@@ -117,11 +113,11 @@ object DexSymbols {
     private val owners = WeakHashMap<ClassLoader, Pair<Long, Group?>>()
 
     /**
-     * ホストまたはモジュールプロセスでシンボルキャッシュを初期化する。
-     * プロバイダへの初回読込および変更通知時の読込は専用バックグラウンドスレッドへ逃がし、
-     * SystemUI メインスレッドをブロックしない。
+     * ホストまたはモジュールプロセスでシンボルキャッシュを初期化する。 プロバイダへの初回読込および変更通知時の読込は専用バックグラウンドスレッドへ逃がし、 SystemUI
+     * メインスレッドをブロックしない。
      */
     fun configure(context: Context) {
+        if (!UnlockGate.isUnlocked(context)) return
         if (
             context.packageName != DexKitConfig.MODULE_ID &&
                 context.packageName !in DexKitConfig.HOSTS
@@ -181,7 +177,8 @@ object DexSymbols {
                             raw = raw,
                             hostPackage = appContext.packageName,
                             requireOneUiBindings = isOneUiHost,
-                            fallbackHostPaths = hostPathsByPackage[appContext.packageName].orEmpty(),
+                            fallbackHostPaths =
+                                hostPathsByPackage[appContext.packageName].orEmpty(),
                         )
                     snapshot = Snapshot(snapshot.epoch + 1, groups)
                     val actions =
@@ -196,29 +193,33 @@ object DexSymbols {
                 false
             }
 
-        val observer =
+        lateinit var observer: ContentObserver
+        fun attempt(number: Int) {
+            binderWorker.execute {
+                if (synchronized(waiting) { readyObserver?.second !== observer }) return@execute
+                if (read()) {
+                    detachObserver()
+                } else if (number < GenerationStore.MAX_RETRY_ATTEMPTS) {
+                    main.postDelayed({ attempt(number + 1) }, number * 1000L)
+                }
+            }
+        }
+        observer =
             object : ContentObserver(main) {
                 override fun onChange(selfChange: Boolean) {
-                    val active = synchronized(waiting) { readyObserver?.second === this }
-                    if (!active) return
-                    binderWorker.execute {
-                        val stillActive = synchronized(waiting) { readyObserver?.second === this }
-                        if (stillActive && read()) detachObserver()
-                    }
+                    if (synchronized(waiting) { readyObserver?.second === this }) attempt(1)
                 }
             }
         synchronized(waiting) { readyObserver = Pair(appContext, observer) }
         runCatching { appContext.contentResolver.registerContentObserver(uri, false, observer) }
-        binderWorker.execute {
-            if (read()) detachObserver()
-        }
+        attempt(1)
     }
 
     /**
      * プロバイダから受け取ったスナップショットを [Group] リストへ変換する純粋関数。
      *
-     * One UI 音量ライブラリが存在するホスト環境で空のスナップショットが返った場合は、
-     * 未検証のまま直接リフレクションへすり抜けないようフェイルクローズ（全対象クラスを null バインド）する。
+     * One UI 音量ライブラリが存在するホスト環境で空のスナップショットが返った場合は、 未検証のまま直接リフレクションへすり抜けないようフェイルクローズ（全対象クラスを null
+     * バインド）する。
      */
     internal fun buildGroupsFromSnapshot(
         raw: Map<String, String?>,
@@ -227,27 +228,24 @@ object DexSymbols {
         fallbackHostPaths: List<String>,
     ): List<Group> {
         val packages = raw.keys.map { it.substringBefore('|') }.distinct()
-        val parsed =
-            packages.map { pkg ->
-                val values =
-                    raw.filterKeys { it.startsWith("$pkg|") }
-                        .mapKeys { it.key.substringAfter('|') }
-                val paths =
-                    (0 until (values["paths.count"]?.toInt() ?: 0)).map {
-                        checkNotNull(values["paths.$it"])
-                    }
-                val symbolBindings =
-                    values.filterKeys {
-                        it.startsWith("C:") || it.startsWith("M:") || it.startsWith("F:")
-                    }
-                val effectiveBindings =
-                    if (requireOneUiBindings && pkg == hostPackage && symbolBindings.isEmpty()) {
-                        DexKitConfig.CLASSES_BY_TARGET[pkg].orEmpty().associate { "C:$it" to null }
-                    } else {
-                        symbolBindings
-                    }
-                Group(paths, effectiveBindings)
+        val parsed = packages.map { pkg ->
+            val values =
+                raw.filterKeys { it.startsWith("$pkg|") }.mapKeys { it.key.substringAfter('|') }
+            val paths =
+                (0 until (values["paths.count"]?.toInt() ?: 0)).map {
+                    checkNotNull(values["paths.$it"])
+                }
+            val symbolBindings = values.filterKeys {
+                it.startsWith("C:") || it.startsWith("M:") || it.startsWith("F:")
             }
+            val effectiveBindings =
+                if (requireOneUiBindings && pkg == hostPackage && symbolBindings.isEmpty()) {
+                    DexKitConfig.CLASSES_BY_TARGET[pkg].orEmpty().associate { "C:$it" to null }
+                } else {
+                    symbolBindings
+                }
+            Group(paths, effectiveBindings)
+        }
         if (requireOneUiBindings && hostPackage !in packages && fallbackHostPaths.isNotEmpty()) {
             val guarded =
                 DexKitConfig.CLASSES_BY_TARGET[hostPackage].orEmpty().associate { "C:$it" to null }

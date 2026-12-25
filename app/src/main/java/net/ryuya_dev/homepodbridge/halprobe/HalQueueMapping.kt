@@ -8,7 +8,6 @@ import android.os.ParcelFileDescriptor
 import android.system.Os
 import android.system.OsConstants
 import android.system.StructPollfd
-import net.ryuya_dev.homepodbridge.compat.compatibleName
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
@@ -30,10 +29,11 @@ import java.util.function.BooleanSupplier
 import kotlin.jvm.JvmField
 import kotlin.jvm.JvmOverloads
 import kotlin.jvm.JvmStatic
+import net.ryuya_dev.homepodbridge.compat.compatibleName
 import org.json.JSONArray
 import org.json.JSONObject
 
-/* Native inspection runs in a child; the Java owner retains all original stream handles/FDs. */
+/* ネイティブ検査を子プロセスで実行し、ストリームの元のハンドルと FD は Java 側で保持する。 */
 object HalQueueMapping {
     private var forwardedOutput: OutputStream? = null
     private val preparedWorker: ThreadLocal<HalQueueMapping.PreparedWorker?> =
@@ -128,7 +128,7 @@ object HalQueueMapping {
                         (scenario == ProbeScenario.POLICY_FORWARD || scenario.live())
                 ) {
                     val producer: java.lang.Process? = child
-                    // Keep stdout open until the resource owner's final cleanup and exit.
+                    // 所有者が資源を解放して終了するまで標準出力を開いておく。
                     HalQueueMapping.forwardedOutput =
                         if (sink != null) sink else FileOutputStream(FileDescriptor.out)
                     forwarder =
@@ -144,9 +144,7 @@ object HalQueueMapping {
                                         HalQueueMapping.forwardedOutput!!.flush()
                                     }
                                 } catch (disconnected: IOException) {
-                                    // Closing the reader makes the bounded native writer exit;
-                                    // the Java owner
-                                    // cleans up.
+                                    // 読み取り側を閉じてネイティブの書き込み処理を終了させ、Java 側で資源を解放する。
                                 }
                             },
                             "HomePod-zero-forward",
@@ -341,8 +339,6 @@ object HalQueueMapping {
         val apk = System.getenv("CLASSPATH")
         if (apk == null || !apk.matches("/data/app/[A-Za-z0-9_=/+.~-]+/base\\.apk".toRegex()))
             throw SecurityException()
-        // 静的リンク(c++_static)構成では libc++_shared.so が APK 内に存在しないため任意ロードにする。
-        runCatching { System.load(apk + "!/lib/arm64-v8a/libc++_shared.so") }
         System.load(apk + "!/lib/arm64-v8a/libhomepod_fmq_probe.so")
         println("MAPPING_LIBRARY_READY")
         var incoming: Array<FileDescriptor?>? = null
@@ -607,7 +603,7 @@ object HalQueueMapping {
         }
     }
 
-    /* Preloads only the isolated JVM/native library. No HAL FDs are sent before verification. */
+    /* 隔離した JVM とネイティブライブラリだけを先に読み込み、検証完了まで HAL の FD を送らない。 */
     class PreparedWorker(nonce: String, scenario: ProbeScenario) : AutoCloseable {
         @JvmField val nonce: String
         @JvmField val scenario: ProbeScenario

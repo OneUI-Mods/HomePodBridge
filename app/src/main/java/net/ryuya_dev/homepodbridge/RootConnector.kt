@@ -37,6 +37,9 @@ object RootConnector {
             output.readException()
             RootConnector.captureBridges.put(lifetime, target)
             return true
+        } catch (failure: Exception) {
+            closeOn(target, lifetime)
+            throw failure
         } finally {
             input.recycle()
             output.recycle()
@@ -48,6 +51,7 @@ object RootConnector {
     private var bridgeDeath: DeathRecipient? = null
     private val captureBridges: ConcurrentHashMap<IBinder?, IBinder?> =
         ConcurrentHashMap<IBinder?, IBinder?>()
+    private val inputCleanup = BackgroundExecutors.serial("HomePodInputClose")
     private val controls: ExecutorService? = BackgroundExecutors.serial("HomePodControls")
 
     @JvmStatic
@@ -65,12 +69,12 @@ object RootConnector {
                     if (target.transact(RootProtocol.VOLUME_ENDPOINT, input, output, 0))
                         output.readException()
                 } catch (ignored: RemoteException) {
-                    // The ordinary remote session remains usable if a ROM lacks this API.
+                    // この API を持たない端末でも通常のリモートセッションは維持する。
                 } catch (ignored: RuntimeException) {} finally {
                     input.recycle()
                     output.recycle()
                 }
-            }
+            },
         )
     }
 
@@ -96,8 +100,8 @@ object RootConnector {
             bridge = value
             bridgeDeath = death
             if (previous != null && previousDeath != null) {
-                // A successful idle handoff leaves no stream routed through this Binder.
-                runCatching { previous.unlinkToDeath(previousDeath, 0) }
+                // 待機中の引き継ぎが完了した時点で、この Binder を使うストリームは残っていない。
+                releaseCaptureResource { previous.unlinkToDeath(previousDeath, 0) }
             }
         }
         Handler(Looper.getMainLooper()).post(Runnable { BridgeState.publish() })
@@ -203,25 +207,36 @@ object RootConnector {
             }
             output.readException()
             val pipe = ParcelFileDescriptor.CREATOR.createFromParcel(output)
-            val opened =
-                RootConnector.Input(
-                    pipe,
-                    timed,
-                    if (output.dataAvail() > 0) output.readString() else null,
-                )
-            RootConnector.captureBridges.put(lifetime, target)
-            return opened
+            try {
+                val opened =
+                    Input(pipe, timed, if (output.dataAvail() > 0) output.readString() else null)
+                captureBridges[lifetime] = target
+                return opened
+            } catch (failure: Exception) {
+                releaseCaptureResource { pipe.close() }
+                throw failure
+            }
+        } catch (failure: Exception) {
+            closeOn(target, lifetime)
+            throw failure
         } finally {
             input.recycle()
             output.recycle()
         }
     }
 
+    internal fun closeAsync(lifetime: IBinder) {
+        val target = captureBridges.remove(lifetime) ?: return
+        inputCleanup.execute { closeOn(target, lifetime) }
+    }
+
     @JvmStatic
     fun close(lifetime: IBinder?) {
-        var target = RootConnector.captureBridges.remove(lifetime)
-        if (target == null) target = RootConnector.bridge
-        if (target == null) return
+        val target = captureBridges.remove(lifetime) ?: return
+        closeOn(target, lifetime)
+    }
+
+    private fun closeOn(target: IBinder, lifetime: IBinder?) {
         val input = Parcel.obtain()
         val output = Parcel.obtain()
         try {

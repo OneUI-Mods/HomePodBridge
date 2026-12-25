@@ -6,16 +6,26 @@ import kotlin.math.ceil
 import kotlin.math.max
 
 /**
- * ステレオ 16-bit PCM (リトルエンディアン) を任意のサンプルレートから 44100 Hz へ変換する
- * ゼロアロケーションの連続線形補間リサンプラー。
+ * ステレオ 16-bit PCM (リトルエンディアン) を任意のサンプルレートから 44100 Hz へ変換する ゼロアロケーションの連続線形補間リサンプラー。
  *
- * `r_submix` が 48000 Hz 固定の端末（HIDL Audio HAL 等）でキャプチャした PCM を
- * AirPlay 2 標準の 44100 Hz ストリームへ途切れなく供給するために使用する。
+ * `r_submix` が 48000 Hz 固定の端末（HIDL Audio HAL 等）でキャプチャした PCM を AirPlay 2 標準の 44100 Hz
+ * ストリームへ途切れなく供給するために使用する。
  */
 internal class PcmResampler(
     private val inputRate: Int,
     private val outputRate: Int = TARGET_RATE,
 ) {
+    private var source: ByteBuffer? = null
+    private var view: ByteBuffer? = null
+
+    internal fun inputView(input: ByteBuffer): ByteBuffer {
+        if (source !== input) {
+            view = input.duplicate().order(ByteOrder.LITTLE_ENDIAN)
+            source = input
+        }
+        return checkNotNull(view)
+    }
+
     private val step: Double = inputRate.toDouble() / outputRate.toDouble()
     private var hasPrevious: Boolean = false
     private var prevLeft: Short = 0
@@ -30,13 +40,14 @@ internal class PcmResampler(
     /** 指定入力バイト数に対して必要な出力バッファ最大バイト数（4バイト境界）を返す。 */
     fun maxOutputBytes(inputBytes: Int): Int {
         val inputFrames = inputBytes / FRAME_BYTES
-        val estimatedFrames = ceil((inputFrames + 2).toDouble() * outputRate / inputRate).toInt() + 4
+        val estimatedFrames =
+            ceil((inputFrames + 2).toDouble() * outputRate / inputRate).toInt() + 4
         return estimatedFrames * FRAME_BYTES
     }
 
     /**
-     * [input] の先頭 [inputBytes] バイト（4バイト境界のステレオ S16LE）を変換し、[output] へ書き込む。
-     * 戻り値は書き込んだバイト数（常に 4 バイトの倍数）。
+     * [input] の先頭 [inputBytes] バイト（4バイト境界のステレオ S16LE）を変換し、[output] へ書き込む。 戻り値は書き込んだバイト数（常に 4
+     * バイトの倍数）。
      */
     fun process(input: ByteBuffer, inputBytes: Int, output: ByteBuffer): Int {
         require(inputBytes >= 0 && inputBytes % FRAME_BYTES == 0) { "入力サイズは4バイト単位である必要があります" }
@@ -47,7 +58,7 @@ internal class PcmResampler(
             output.limit(0)
             return 0
         }
-        val inView = input.duplicate().order(ByteOrder.LITTLE_ENDIAN)
+        val inView = inputView(input)
         inView.position(0).limit(inputBytes)
 
         var outBytes = 0

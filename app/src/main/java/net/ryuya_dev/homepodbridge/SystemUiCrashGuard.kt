@@ -56,9 +56,7 @@ internal class SystemUiCrashGuardState {
     var armedHealthy: Boolean = false
     val crashes: TreeSet<Long> = TreeSet()
 
-    /**
-     * 前回起動の終了履歴・`healthy()` 到達状況・更新有無・手動リセットを評価して状態を更新する。
-     */
+    /** 前回起動の終了履歴・`healthy()` 到達状況・更新有無・手動リセットを評価して状態を更新する。 */
     fun observe(
         now: Long,
         currentBoot: Int,
@@ -70,9 +68,15 @@ internal class SystemUiCrashGuardState {
         currentFingerprint: String,
     ) {
         val versionOrOsChanged =
-            (currentModuleVersion > 0 && moduleVersion > 0 && moduleVersion != currentModuleVersion) ||
-                (currentHostVersion > 0L && hostVersion > 0L && hostVersion != currentHostVersion) ||
-                (currentFingerprint.isNotEmpty() && fingerprint.isNotEmpty() && fingerprint != currentFingerprint)
+            (currentModuleVersion > 0 &&
+                moduleVersion > 0 &&
+                moduleVersion != currentModuleVersion) ||
+                (currentHostVersion > 0L &&
+                    hostVersion > 0L &&
+                    hostVersion != currentHostVersion) ||
+                (currentFingerprint.isNotEmpty() &&
+                    fingerprint.isNotEmpty() &&
+                    fingerprint != currentFingerprint)
         if (versionOrOsChanged) {
             clearSuppression()
         }
@@ -110,7 +114,13 @@ internal class SystemUiCrashGuardState {
                         crashes.add(exit.time)
                     }
                 }
-            } else if (!armedHealthy && boot == currentBoot && armedAt > 0L && now >= armedAt && now - armedAt <= WINDOW_MS) {
+            } else if (
+                !armedHealthy &&
+                    boot == currentBoot &&
+                    armedAt > 0L &&
+                    now >= armedAt &&
+                    now - armedAt <= WINDOW_MS
+            ) {
                 // 同一ブート内で healthy() 到達前にプロセスが終了し、正常終了記録もない場合は異常終了として計上する。
                 var stamp = now
                 while (crashes.contains(stamp)) stamp--
@@ -244,7 +254,9 @@ internal class SystemUiCrashGuardState {
                 ApplicationExitInfo.REASON_ANR -> {
                     val isBackgroundAnr =
                         exit.importance > IMPORTANCE_VISIBLE ||
-                            exit.description?.trimStart()?.startsWith("bg anr", ignoreCase = true) == true
+                            exit.description
+                                ?.trimStart()
+                                ?.startsWith("bg anr", ignoreCase = true) == true
                     !isBackgroundAnr
                 }
                 ApplicationExitInfo.REASON_SIGNALED ->
@@ -255,7 +267,9 @@ internal class SystemUiCrashGuardState {
 
         /** [Properties] から状態を復元する。破損時は例外を送出する。 */
         fun decode(properties: Properties): SystemUiCrashGuardState {
-            require(properties.getProperty("format") == FORMAT_VERSION) { "Unexpected guard format" }
+            require(properties.getProperty("format") == FORMAT_VERSION) {
+                "Unexpected guard format"
+            }
             val blockedRaw = properties.getProperty("blocked")
             require(blockedRaw == "true" || blockedRaw == "false") { "Invalid blocked flag" }
             val state = SystemUiCrashGuardState()
@@ -286,15 +300,20 @@ internal class SystemUiCrashGuardState {
 /**
  * SystemUI プロセス内で動作する軽量 CrashGuard。
  *
- * DE ストレージ専用サブディレクトリ（`homepodbridge_guard/guard.properties`）へ
- * `AtomicFile` + `fd.sync()` で同期保存し、ホスト `filesDir` 本体の権限は変更しない。
+ * DE ストレージ専用サブディレクトリ（`homepodbridge_guard/guard.properties`）へ `AtomicFile` + `fd.sync()` で同期保存し、ホスト
+ * `filesDir` 本体の権限は変更しない。
  */
-internal class SystemUiCrashGuard private constructor(
+internal class SystemUiCrashGuard
+private constructor(
     private val context: Context,
     private val mainHandler: Handler,
 ) {
     private val stateLock = Any()
-    private val file: AtomicFile
+    private val file: AtomicFile by lazy {
+        val deviceContext = context.createDeviceProtectedStorageContext()
+        AtomicFile(File(File(deviceContext.filesDir, GUARD_DIR_NAME), GUARD_FILE_NAME))
+    }
+    @Volatile private var initializing = true
     private val worker =
         BackgroundExecutors.serial("HomePodGuard", daemon = true, idleMillis = 10_000L)
     private var state = SystemUiCrashGuardState()
@@ -303,26 +322,20 @@ internal class SystemUiCrashGuard private constructor(
     @Volatile private var retired: Boolean = false
     private var hostVersion: Long = 0L
 
-    init {
-        val deviceContext = context.createDeviceProtectedStorageContext()
-        val guardDir = File(deviceContext.filesDir, GUARD_DIR_NAME)
-        file = AtomicFile(File(guardDir, GUARD_FILE_NAME))
-    }
-
     /** 現在フック登録が抑止中かどうかを返す。 */
     fun isBlocked(): Boolean = synchronized(stateLock) { state.blocked }
 
     /** バックグラウンド処理が空であり、ホットリロード可能かどうかを返す。 */
-    fun readyForHotReload(): Boolean = worker.activeCount == 0 && worker.queue.isEmpty()
+    fun readyForHotReload(): Boolean =
+        !initializing && worker.activeCount == 0 && worker.queue.isEmpty()
 
-    /**
-     * ホットリロード時や終了時に旧 `healthy()` タイマーとアンロック監視を確実に解除する。
-     */
+    /** ホットリロード時や終了時に旧 `healthy()` タイマーとアンロック監視を確実に解除する。 */
     fun retire() {
         retired = true
-        val pendingTimer = synchronized(stateLock) {
-            healthyRunnable.also { healthyRunnable = null }
-        }
+        val pendingTimer =
+            synchronized(stateLock) {
+                healthyRunnable.also { healthyRunnable = null }
+            }
         if (pendingTimer != null) {
             mainHandler.removeCallbacks(pendingTimer)
         }
@@ -330,7 +343,7 @@ internal class SystemUiCrashGuard private constructor(
         worker.shutdown()
     }
 
-    private fun start(onAllowed: () -> Unit) {
+    private fun start(onBlocked: () -> Unit, onAllowed: () -> Unit) {
         val now = System.currentTimeMillis()
         val currentPid = Process.myPid()
         hostVersion = readHostVersion(context)
@@ -367,17 +380,25 @@ internal class SystemUiCrashGuard private constructor(
                 }
             }
 
-        if (allowedImmediately) {
-            scheduleHealthyTimer(currentPid)
-            onAllowed()
-            runAfterUnlock { publishStatus() }
-            Hooks.log("HomePod Bridge: SystemUI CrashGuard armed (recent crashes=${crashCount()})")
-        } else {
-            Hooks.log(
-                "HomePod Bridge: SystemUI CrashGuard BLOCKED (cause=${currentCause()}, " +
-                    "recent crashes=${crashCount()})",
-            )
-            runAfterUnlock { checkRemoteResetAndPublish(onAllowed) }
+        // 永続化を終えてからメインスレッドへ戻す。退役した世代の登録は行わない。
+        mainHandler.post {
+            initializing = false
+            if (retired) return@post
+            if (allowedImmediately) {
+                scheduleHealthyTimer(currentPid)
+                runCatching(onAllowed).onFailure(Hooks::log)
+                runAfterUnlock { publishStatus() }
+                Hooks.log(
+                    "HomePod Bridge: SystemUI CrashGuard armed (recent crashes=${crashCount()})",
+                )
+            } else {
+                onBlocked()
+                Hooks.log(
+                    "HomePod Bridge: SystemUI CrashGuard BLOCKED (cause=${currentCause()}, " +
+                        "recent crashes=${crashCount()})",
+                )
+                runAfterUnlock { checkRemoteResetAndPublish(onAllowed) }
+            }
         }
     }
 
@@ -397,9 +418,10 @@ internal class SystemUiCrashGuard private constructor(
                 }
             }
         }
-        val previous = synchronized(stateLock) {
-            healthyRunnable.also { healthyRunnable = timer }
-        }
+        val previous =
+            synchronized(stateLock) {
+                healthyRunnable.also { healthyRunnable = timer }
+            }
         if (previous != null) {
             mainHandler.removeCallbacks(previous)
         }
@@ -433,7 +455,14 @@ internal class SystemUiCrashGuard private constructor(
                                 if (!state.blocked) {
                                     state.arm(pid, now)
                                     runCatching { saveLocked() }
-                                    true
+                                        .onFailure {
+                                            state.failClosed(
+                                                SystemUiCrashGuardState.CAUSE_GUARD_ERROR,
+                                                now,
+                                            )
+                                            Hooks.log(it)
+                                        }
+                                        .isSuccess
                                 } else {
                                     false
                                 }
@@ -450,7 +479,7 @@ internal class SystemUiCrashGuard private constructor(
                     mainHandler.post {
                         if (retired) return@post
                         scheduleHealthyTimer(pid)
-                        onAllowed()
+                        runCatching(onAllowed).onFailure(Hooks::log)
                     }
                     Hooks.log("HomePod Bridge: SystemUI CrashGuard released by manual reset")
                 }
@@ -468,24 +497,25 @@ internal class SystemUiCrashGuard private constructor(
     }
 
     private fun publishStatusSync() {
-        val payload = synchronized(stateLock) {
-            Bundle().apply {
-                putBoolean("blocked", state.blocked)
-                putInt("crashCount", state.crashes.size)
-                putString("cause", state.cause)
-                putLong("resetEpoch", state.resetEpoch)
-                putInt("moduleVersion", BuildConfig.VERSION_CODE)
-                putLong("hostVersion", hostVersion)
-                putString("fingerprint", Build.FINGERPRINT)
+        val payload =
+            synchronized(stateLock) {
+                Bundle().apply {
+                    putBoolean("blocked", state.blocked)
+                    putInt("crashCount", state.crashes.size)
+                    putString("cause", state.cause)
+                    putLong("resetEpoch", state.resetEpoch)
+                    putInt("moduleVersion", BuildConfig.VERSION_CODE)
+                    putLong("hostVersion", hostVersion)
+                    putString("fingerprint", Build.FINGERPRINT)
+                }
             }
-        }
         val uri = Uri.parse("content://${RootProtocol.AUTHORITY}")
         for (attempt in 0..2) {
             if (retired) return
-            val result =
-                runCatching {
-                    DexRuntimeCache.callUnstable(context, uri, "guard_status", null, payload)
-                }.getOrNull()
+            val result = runCatching {
+                DexRuntimeCache.callUnstable(context, uri, "guard_status", null, payload)
+            }
+                .getOrNull()
             if (result != null) return
             if (attempt < 2) SystemClock.sleep(1000L)
         }
@@ -495,10 +525,10 @@ internal class SystemUiCrashGuard private constructor(
         val uri = Uri.parse("content://${RootProtocol.AUTHORITY}")
         for (attempt in 0..2) {
             if (retired) return 0L
-            val result =
-                runCatching {
-                    DexRuntimeCache.callUnstable(context, uri, "guard_config", null, null)
-                }.getOrNull()
+            val result = runCatching {
+                DexRuntimeCache.callUnstable(context, uri, "guard_config", null, null)
+            }
+                .getOrNull()
             if (result != null) return result.getLong("resetEpoch", 0L)
             if (attempt < 2) SystemClock.sleep(1000L)
         }
@@ -571,28 +601,27 @@ internal class SystemUiCrashGuard private constructor(
         const val GUARD_FILE_NAME: String = "guard.properties"
         private const val MAX_FILE_BYTES: Long = 16_384L
 
-        /**
-         * CrashGuard を初期化・評価し、フック登録が許可された場合のみ [onAllowed] を呼び出す。
-         */
+        /** CrashGuard を初期化・評価し、フック登録が許可された場合のみ [onAllowed] を呼び出す。 */
         fun open(
             context: Context,
             mainHandler: Handler,
+            onBlocked: () -> Unit = {},
             onAllowed: () -> Unit,
         ): SystemUiCrashGuard {
             val guard = SystemUiCrashGuard(context, mainHandler)
-            guard.start(onAllowed)
+            guard.worker.execute { guard.start(onBlocked, onAllowed) }
             return guard
         }
 
-        private fun readHostVersion(context: Context): Long =
-            runCatching {
-                context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode
-            }.getOrDefault(0L)
+        private fun readHostVersion(context: Context): Long = runCatching {
+            context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode
+        }
+            .getOrDefault(0L)
 
-        private fun readBootCount(context: Context): Int =
-            runCatching {
-                Global.getInt(context.contentResolver, Global.BOOT_COUNT, -1)
-            }.getOrDefault(-1)
+        private fun readBootCount(context: Context): Int = runCatching {
+            Global.getInt(context.contentResolver, Global.BOOT_COUNT, -1)
+        }
+            .getOrDefault(-1)
 
         private fun readRecentExits(context: Context): List<SystemUiCrashGuardState.ExitRecord> =
             runCatching {
@@ -611,6 +640,7 @@ internal class SystemUiCrashGuard private constructor(
                             description = exit.description,
                         )
                     }
-            }.getOrDefault(emptyList())
+            }
+            .getOrDefault(emptyList())
     }
 }

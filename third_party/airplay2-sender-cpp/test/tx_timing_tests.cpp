@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "tx_timing.h"
+#include "raop_time.h"
 #include "udp_tx_probe.h"
 #include <cstdio>
+#include <initializer_list>
 #if defined(__linux__)
 #include <unistd.h>
 #endif
@@ -9,6 +11,19 @@
 static int failures=0;
 #define CHECK(x) do{if(!(x)){std::printf("FAIL line %d: %s\n",__LINE__,#x);++failures;}}while(0)
 int main() {
+    using namespace fxchain::raop_time;
+    // 旧式の乗算が桁あふれする境界の前後と、連続再生一週間後を検証する。
+    for (uint64_t seconds : {418293ULL, 418294ULL, 418295ULL, 604800ULL}) {
+        const auto base = seconds * rate;
+        CHECK(elapsedFrames(seconds * nanosPerSecond) == base);
+        CHECK(presentationNanos(base + 1) == seconds * nanosPerSecond + 22675);
+        CHECK(deadlineNanos(base + 1) == seconds * nanosPerSecond + 22676);
+        for (uint32_t frame = 0; frame <= rate; ++frame) {
+            const auto due = deadlineNanos(base + frame);
+            CHECK(elapsedFrames(due) == base + frame);
+            CHECK(elapsedFrames(due - 1) == base + frame - 1);
+        }
+    }
     fxchain::TxTiming timing;
     CHECK(timing.percentile(false,95)==-1 && timing.count()==0);
     constexpr int64_t real=1000000000000LL,mono=5000000000LL;

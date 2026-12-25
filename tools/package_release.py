@@ -56,7 +56,7 @@ def main():
     run([tool("zipalign"), "-P", "16", "-f", "4", unsigned, aligned])
     environment = os.environ.copy()
     environment["HOMEPOD_SIGN_PASSWORD"] = password_file.read_text().strip()
-    run([tool("apksigner"), "sign", "--ks", key, "--ks-key-alias", "homepodbridge-release", "--ks-pass", "env:HOMEPOD_SIGN_PASSWORD", "--out", apk, aligned], env=environment)
+    run([tool("apksigner"), "sign", "--v1-signing-enabled", "false", "--ks", key, "--ks-key-alias", "homepodbridge-release", "--ks-pass", "env:HOMEPOD_SIGN_PASSWORD", "--out", apk, aligned], env=environment)
     verification = subprocess.check_output([str(tool("apksigner")), "verify", "--verbose", "--print-certs", str(apk)], cwd=ROOT, text=True)
     signature = dist / f"HomePodBridge-{version}-signature.txt"
     signature.write_text(verification, encoding="utf-8")

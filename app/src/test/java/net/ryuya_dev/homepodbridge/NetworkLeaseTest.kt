@@ -8,6 +8,21 @@ import org.junit.Test
 
 class NetworkLeaseTest {
     @Test
+    fun boundedRestorePropagatesFailureAndStopsOnFirstSuccess() {
+        var attempts = 0
+        assertFalse(
+            NetworkLease.restoreOwnedMode {
+                attempts++
+                false
+            },
+        )
+        assertEquals(3, attempts)
+        attempts = 0
+        assertTrue(NetworkLease.restoreOwnedMode { ++attempts == 2 })
+        assertEquals(2, attempts)
+    }
+
+    @Test
     fun wifiLockPermissionDenialKeepsRootControlAvailable() {
         verifyRootControlAfterWifiLockFailure(SecurityException())
     }

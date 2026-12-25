@@ -15,6 +15,7 @@
 //     reported twice and the loop cannot spin on a dead descriptor.
 
 #include "raop_loop.h"
+#include "raop_time.h"
 #include "raop_sender.h"
 #include "udp_tx_probe.h"
 
@@ -536,10 +537,10 @@ void RaopLoop::pump(RaopSender& sender, std::chrono::milliseconds maxWait) {
         if (wait.count() > 0) std::this_thread::sleep_for(wait);
     } else {
 #if defined(__linux__)
-        // Android/Linux: preserve sub-millisecond frame deadlines in the kernel wait.
+        // フレームの期限がミリ秒未満でもカーネルの待機精度を保つ。
         timespec timeout{};
-        timeout.tv_sec = static_cast<time_t>(wait.count() / 1000000000LL);
-        timeout.tv_nsec = static_cast<long>(wait.count() % 1000000000LL);
+        timeout.tv_sec = static_cast<time_t>(wait.count() / raop_time::nanosPerSecond);
+        timeout.tv_nsec = static_cast<long>(wait.count() % raop_time::nanosPerSecond);
         ready = ::ppoll(pfds.data(), count, &timeout, nullptr);
 #else
         ready = pollSockets(pfds.data(), count, int(ceil<milliseconds>(wait).count()));

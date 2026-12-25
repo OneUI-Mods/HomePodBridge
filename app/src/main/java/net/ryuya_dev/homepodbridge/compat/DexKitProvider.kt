@@ -8,18 +8,22 @@ import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import net.ryuya_dev.homepodbridge.BackgroundExecutors
 import net.ryuya_dev.homepodbridge.BuildConfig
+import net.ryuya_dev.homepodbridge.SystemUiGuardStore
 import org.json.JSONObject
 
 /** モジュール管理下の固定ターゲットを解析しキャッシュするプロバイダ。外部から任意 APK やクエリは受け付けない。 */
 class DexKitProvider : ContentProvider() {
     private val worker = BackgroundExecutors.serial("DexKitFirstStartup")
     private val results = ConcurrentHashMap<String, Pair<String, GenerationStore.Result>>()
-    private val pending = ConcurrentHashMap.newKeySet<String>()
+    private val queue = DiscoveryQueue(worker)
+    private val main = Handler(Looper.getMainLooper())
+    @Volatile private var preparing = true
     private val discoveryStarts = java.util.concurrent.atomic.AtomicInteger()
 
     override fun onCreate(): Boolean {
         // 起動時のメインスレッドブロックを避けるため、バックグラウンド単一スレッドで初期化する。
-        worker.execute { refresh() }
+        instance = this
+        requestRefresh()
         return true
     }
 
@@ -50,29 +54,36 @@ class DexKitProvider : ContentProvider() {
                     lastUpdateTime = version.lastUpdateTime,
                     apkEntries = paths.map { "${it.path}:${it.length()}:${it.lastModified()}" },
                 )
-            key to paths
+            "$key|reset=${SystemUiGuardStore.resetEpoch(c)}" to paths
         } catch (_: Exception) {
             null
         }
 
-    private fun refresh() {
+    private fun requestRefresh() {
+        queue.refresh { ticket ->
+            try {
+                refresh(ticket)
+            } catch (error: Exception) {
+                android.util.Log.w("HomePodDexKit", "Cache refresh failed", error)
+            } finally {
+                if (queue.current(ticket)) preparing = false
+            }
+        }
+    }
+
+    private fun refresh(ticket: Long) {
         val c = context ?: return
         for (pkg in DexKitConfig.TARGETS) {
+            if (!queue.current(ticket)) return
             val profileSdk = DexKitConfig.resolveProfileSdk(pkg, Build.VERSION.SDK_INT) ?: continue
             val (generation, files) = identity(pkg) ?: continue
-            if (results[pkg]?.first == generation || generation in pending) continue
+            if (results[pkg]?.first == generation || !queue.canAttempt(generation)) continue
+            preparing = true
             val store = GenerationStore(File(c.filesDir, "dexkit-bindings/$pkg"))
-            val cached = store.readExisting(generation)
-            if (cached != null) {
-                results[pkg] = generation to cached
-                store.pruneExcept(setOf(GenerationStore.digest(generation)))
-                continue
-            }
-            if (!pending.add(generation)) continue
-            worker.execute {
+            val result =
                 try {
-                    val result =
-                        store.readOrExplore(generation) {
+                    store.readExisting(generation)
+                        ?: store.readOrExplore(generation) {
                             discoveryStarts.incrementAndGet()
                             val profiles = catalog().getJSONArray("profiles")
                             val output = linkedMapOf<String, String?>()
@@ -95,16 +106,23 @@ class DexKitProvider : ContentProvider() {
                             check(matchedProfile) { "No reviewed Android profile" }
                             output
                         }
-                    results[pkg] = generation to result
-                    store.pruneExcept(setOf(GenerationStore.digest(generation)))
-                    c.contentResolver.notifyChange(
-                        Uri.parse("content://${c.packageName}.dexkit/ready"),
-                        null,
-                    )
-                } finally {
-                    pending.remove(generation)
+                } catch (error: Exception) {
+                    android.util.Log.w("HomePodDexKit", "Cache unavailable", error)
+                    GenerationStore.Result("io-unavailable")
                 }
+            if (!queue.current(ticket)) return
+            if (result.temporary) {
+                if (queue.failed(generation)) {
+                    main.postDelayed({ if (queue.current(ticket)) requestRefresh() }, 1000L)
+                }
+                continue
             }
+            if (!queue.publish(ticket) { results[pkg] = generation to result }) return
+            store.pruneExcept(setOf(GenerationStore.digest(generation)))
+            c.contentResolver.notifyChange(
+                Uri.parse("content://${c.packageName}.dexkit/ready"),
+                null,
+            )
         }
     }
 
@@ -118,7 +136,15 @@ class DexKitProvider : ContentProvider() {
                 if (sub.isDirectory) GenerationStore(sub).clear()
             }
         }
-        worker.execute { refresh() }
+    }
+
+    private fun reset() {
+        preparing = true
+        queue.reset(invalidate = results::clear) {
+            runCatching { clearAllCaches() }
+                .onFailure { android.util.Log.w("HomePodDexKit", "Cache reset failed", it) }
+            requestRefresh()
+        }
     }
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
@@ -126,14 +152,14 @@ class DexKitProvider : ContentProvider() {
         val own = uid == context!!.applicationInfo.uid
         if (method == "reset") {
             require(own) { "Reset caller unavailable" }
-            clearAllCaches()
+            reset()
             return Bundle.EMPTY
         }
         if (method == "status") {
             require(own || uid == 2000 || uid == 0) { "Status caller unavailable" }
-            refresh()
+            requestRefresh()
             return Bundle().apply {
-                putString("state", if (pending.isEmpty()) "idle" else "preparing")
+                putString("state", if (preparing) "preparing" else "idle")
                 putInt("completed", results.size)
                 putInt("discoveryStarts", discoveryStarts.get())
                 for ((pkg, value) in results) {
@@ -152,8 +178,18 @@ class DexKitProvider : ContentProvider() {
         require(own || context!!.packageManager.getPackagesForUid(uid).orEmpty().contains(arg)) {
             "Host UID mismatch"
         }
-        if (method.startsWith("feature_")) return feature(method, checkNotNull(extras))
-        refresh()
+        if (method.startsWith("feature_")) {
+            val request = checkNotNull(extras)
+            val future = worker.submit<Bundle> { feature(method, request) }
+            return try {
+                future.get(5, java.util.concurrent.TimeUnit.SECONDS)
+            } catch (error: Exception) {
+                future.cancel(false)
+                if (error is InterruptedException) Thread.currentThread().interrupt()
+                throw IllegalStateException("Feature cache unavailable", error)
+            }
+        }
+        requestRefresh()
         val merged = linkedMapOf<String, String?>()
         var ready = true
         for (pkg in DexKitConfig.TARGETS) {
@@ -200,27 +236,35 @@ class DexKitProvider : ContentProvider() {
         return Bundle().apply {
             when (method) {
                 "feature_begin" -> {
-                    val claim = store.beginExternal(generation)
+                    val claim =
+                        if (queue.canAttempt(generation)) store.beginExternal(generation)
+                        else
+                            GenerationStore.ExternalClaim(
+                                GenerationStore.Result("native-unavailable"),
+                                null,
+                            )
                     claim.token?.let { putString("token", it) }
                     val bytes = GenerationStore.encode(claim.result)
                     check(bytes.size <= 512 * 1024)
                     putByteArray("snapshot", bytes)
                 }
                 "feature_release" -> {
-                    putBoolean(
-                        "released",
-                        store.releaseExternal(generation, checkNotNull(request.getString("token"))),
-                    )
+                    val released =
+                        store.releaseExternal(generation, checkNotNull(request.getString("token")))
+                    if (released) queue.failed(generation)
+                    putBoolean("released", released)
                 }
                 else -> {
                     val bytes = checkNotNull(request.getByteArray("snapshot"))
                     require(bytes.size <= 512 * 1024)
+                    val result = GenerationStore.decode(bytes)
                     val saved =
                         store.finishExternal(
                             generation,
                             checkNotNull(request.getString("token")),
-                            GenerationStore.decode(bytes),
+                            result,
                         )
+                    if (saved && result.temporary) queue.failed(generation)
                     if (saved) {
                         store.pruneExcess(GenerationStore.digest(generation))
                     }
@@ -254,6 +298,12 @@ class DexKitProvider : ContentProvider() {
     ): Int = throw UnsupportedOperationException()
 
     companion object {
+        @Volatile private var instance: DexKitProvider? = null
+
+        internal fun requestReset() {
+            instance?.reset()
+        }
+
         /** 世代識別子キーを `|` 区切りで組み立てる。 */
         internal fun buildIdentityKey(
             schema: Int,
@@ -266,18 +316,17 @@ class DexKitProvider : ContentProvider() {
             lastUpdateTime: Long,
             apkEntries: List<String>,
         ): String {
-            val parts =
-                buildList {
-                    add(schema.toString())
-                    add(moduleVersion.toString())
-                    add(profileHash)
-                    add(sdkInt.toString())
-                    add(fingerprint)
-                    add(packageName)
-                    add(hostVersionCode.toString())
-                    add(lastUpdateTime.toString())
-                    addAll(apkEntries)
-                }
+            val parts = buildList {
+                add(schema.toString())
+                add(moduleVersion.toString())
+                add(profileHash)
+                add(sdkInt.toString())
+                add(fingerprint)
+                add(packageName)
+                add(hostVersionCode.toString())
+                add(lastUpdateTime.toString())
+                addAll(apkEntries)
+            }
             return parts.joinToString("|")
         }
     }

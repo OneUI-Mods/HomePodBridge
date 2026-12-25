@@ -24,7 +24,6 @@ import android.os.Binder
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.os.ParcelFileDescriptor
 import android.os.ParcelFileDescriptor.AutoCloseInputStream
 import android.os.PowerManager
 import android.os.Process
@@ -39,7 +38,6 @@ import java.nio.channels.Channels
 import java.nio.charset.StandardCharsets
 import java.util.UUID
 import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -54,17 +52,14 @@ class CaptureService : Service() {
     private val main: Handler = Handler(Looper.getMainLooper())
     private val generation: AtomicInteger = AtomicInteger()
     private var projection: MediaProjection? = null
-    private var musicUid: Int = 0
     private var systemMode: Boolean = false
-    private var lifetime: IBinder = Binder()
-    @Volatile private var systemPipe: ParcelFileDescriptor? = null
-    @Volatile private var activeDevicePath: OwnedAudioPath? = null
+    private val idleLifetime = Binder()
+    @Volatile private var active: CaptureGeneration<IBinder>? = null
     @Volatile private var deviceBufferSuppressed: Boolean = false
     private var destroyed: Boolean = false
     @Volatile private var zeroProbeActive: Boolean = false
     @Volatile private var zeroProbeFrames: Long = 0
     @Volatile private var dedicatedHalProbe: Boolean = false
-    @Volatile private var activeZeroHal: RootHalInput? = null
     @Volatile private var halPendingFrames: Long = -1
     @Volatile private var halNonce: String? = null
     private var pendingCallback: CaptureService.ConnectionCallback? = null
@@ -78,7 +73,18 @@ class CaptureService : Service() {
     }
 
     fun lifetime(): IBinder {
-        return lifetime
+        return active?.lifetime ?: idleLifetime
+    }
+
+    internal fun setVolume(owner: IBinder?, requested: Int): Boolean {
+        val bounded = VolumePolicy.apply(requested)
+        if (!BridgeState.connected || active?.volume(owner, bounded, NativeSender::volume) != true)
+            return false
+        if (BridgeState.volume != bounded) {
+            BridgeState.volume = bounded
+            BridgeState.publishVolume()
+        }
+        return true
     }
 
     override fun onCreate() {
@@ -87,8 +93,10 @@ class CaptureService : Service() {
         ensureNotificationChannel()
     }
 
-    fun reconfigure() {
+    fun reconfigure(narrowing: Boolean = false) {
         val receiver = BridgeState.selected ?: return
+        // 範囲を狭める場合は、次の選択や権限確認が失敗しても旧入力を残さない。
+        if (narrowing) disconnect()
         if (RootConnector.supportedOnPlatform) {
             if (HomePodRoutes.restartCurrent(selectedPackage)) return
             if (HomePodRoutes.available()) {
@@ -102,6 +110,7 @@ class CaptureService : Service() {
     private val projectionCallback: Callback =
         object : Callback() {
             override fun onStop() {
+                disconnect()
                 stopSelf()
             }
         }
@@ -112,6 +121,7 @@ class CaptureService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent == null || CaptureService.STOP == intent.getAction()) {
+            if (active != null) disconnect()
             stopSelf()
             return Service.START_NOT_STICKY
         }
@@ -139,8 +149,6 @@ class CaptureService : Service() {
                 notification(getString(R.string.sharing))!!,
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION,
             )
-            if (!StreamSettings.load(this)!!.wholeDevice)
-                musicUid = getPackageManager().getApplicationInfo(BridgeState.MUSIC, 0).uid
             projection =
                 checkNotNull(
                         getSystemService<MediaProjectionManager?>(
@@ -205,33 +213,31 @@ class CaptureService : Service() {
             callback.finished(false)
             return
         }
-        if (
-            !systemMode &&
-                !StreamSettings.load(this)!!.wholeDevice &&
-                (BridgeState.MUSIC != sourcePackage)
-        ) {
+        val settings = StreamSettings.load(this)!!
+        if (!settings.wholeDevice && !systemMode && sourcePackage != BridgeState.MUSIC) {
+            disconnect()
             callback.finished(false)
             return
         }
         cancelPending()
         selectedPackage = sourcePackage
         val token = generation.incrementAndGet()
-        closeSystemInput()
-        lifetime = Binder()
+        retireInput()
+        val owner =
+            CaptureGeneration<IBinder>(
+                token,
+                Binder(),
+                { NativeSender.cancel(it) },
+                RootConnector::closeAsync,
+            )
+        active = owner
         pendingCallback = callback
         callbackGeneration = token
         BridgeState.selected = receiver
-        BridgeState.connected = false
-        BridgeState.volume = 0
-        BridgeState.timing = null
         BridgeState.receiverRejection = ReceiverRejection.NONE
         ReceiverRejection.NONE.save(this)
-        BridgeState.pipeline = null
-        BridgeState.networkTiming = null
         val connection = ConnectionTiming()
         BridgeState.connectionTiming = connection
-        BridgeState.activePhoneTiming = null
-        BridgeState.phonePath = null
         zeroProbeActive = zeroProbe
         zeroProbeFrames = 0
         dedicatedHalProbe = dedicatedHal
@@ -239,14 +245,13 @@ class CaptureService : Service() {
         halNonce = null
         BridgeState.status = R.string.connecting
         BridgeState.publish()
-        val connectionLifetime: IBinder? = lifetime
         CaptureService.worker!!.execute(
             Runnable {
                 stream(
                     receiver,
                     sourcePackage,
-                    token,
-                    connectionLifetime,
+                    owner,
+                    settings,
                     zeroProbe,
                     dedicatedHal,
                     testWhole,
@@ -260,57 +265,63 @@ class CaptureService : Service() {
     private fun stream(
         receiver: Receiver,
         sourcePackage: String?,
-        token: Int,
-        connectionLifetime: IBinder?,
+        owner: CaptureGeneration<IBinder>,
+        savedSettings: StreamSettings,
         zeroProbe: Boolean,
         forceDedicated: Boolean,
         testWhole: Boolean,
         pulse: Boolean,
         connection: ConnectionTiming,
     ) {
+        if (active !== owner) return
+        val token = owner.token
+        val connectionLifetime = owner.lifetime
         connection.mark(ConnectionTiming.Stage.WORKER)
         var recorder: AudioRecord? = null
         var zeroHal: RootHalInput? = null
-        val connectivity =
-            checkNotNull(getSystemService<ConnectivityManager?>(ConnectivityManager::class.java)) {
-                "ConnectivityManager unavailable"
-            }
-        val previousNetwork = connectivity.getBoundNetworkForProcess()
-        var networkBound: Boolean = false
+        var restoreNetwork: (() -> Unit)? = null
+        var wake: PowerManager.WakeLock? = null
         var localRoute: LocalRoute? = null
         var networkLease: NetworkLease? = null
         var idleWifiMonitor: IdleWifiMonitor? = null
-        var devicePath: OwnedAudioPath? = null
         var nowPlaying: NowPlayingPublisher? = null
         var started: Boolean = false
         var capturedFrames: Long = 0
         var signalBlocks: Long = 0
-        val savedSettings = StreamSettings.load(this)
-        val networkSettings = NetworkSettings.load(this)
-        val settings: StreamSettings? =
-            if (forceDedicated) savedSettings!!.withWholeDevice(testWhole)
-            else if (zeroProbe) savedSettings!!.withWholeDevice(true) else savedSettings
-        val dedicatedHalSupported = RootHalInput.isDedicatedHalAvailable()
-        var dedicatedHal: Boolean =
-            systemMode &&
-                (forceDedicated ||
-                    (!zeroProbe && settings!!.effectiveDedicatedCapture() && dedicatedHalSupported))
-        setBackend(
-            token,
-            if (dedicatedHal) BridgeState.CaptureBackend.CHECKING
-            else BridgeState.CaptureBackend.STANDARD,
-        )
-        val powerManager =
-            checkNotNull(getSystemService<PowerManager?>(PowerManager::class.java)) {
-                "PowerManager unavailable"
-            }
-        val wake = powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "HomePodBridge:stream")
-        wake.setReferenceCounted(false)
+        val settings: StreamSettings =
+            if (forceDedicated) savedSettings.withWholeDevice(testWhole)
+            else if (zeroProbe) savedSettings.withWholeDevice(true) else savedSettings
         var failure = R.string.connection_failed
         try {
             if (generation.get() != token) return
             if (CaptureService.halCleanupUnconfirmed)
                 throw IOException("Previous capture cleanup unconfirmed")
+            val connectivity =
+                checkNotNull(
+                    getSystemService<ConnectivityManager?>(ConnectivityManager::class.java),
+                ) {
+                    "ConnectivityManager unavailable"
+                }
+            val previousNetwork = connectivity.getBoundNetworkForProcess()
+            val networkSettings = NetworkSettings.load(this)!!
+            val dedicatedHalSupported = RootHalInput.isDedicatedHalAvailable()
+            var dedicatedHal: Boolean =
+                systemMode &&
+                    (forceDedicated ||
+                        (!zeroProbe &&
+                            settings.effectiveDedicatedCapture() &&
+                            dedicatedHalSupported))
+            setBackend(
+                token,
+                if (dedicatedHal) BridgeState.CaptureBackend.CHECKING
+                else BridgeState.CaptureBackend.STANDARD,
+            )
+            val powerManager =
+                checkNotNull(getSystemService<PowerManager?>(PowerManager::class.java)) {
+                    "PowerManager unavailable"
+                }
+            wake = powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "HomePodBridge:stream")
+            wake.setReferenceCounted(false)
             wake.acquire(60000)
             var nextWakeRefresh: Long = SystemClock.elapsedRealtime() + 30000
             if (
@@ -320,6 +331,24 @@ class CaptureService : Service() {
             ) {
                 throw SecurityException("Audio permission revoked")
             }
+            val projectionCapture =
+                if (systemMode) null
+                else {
+                    val captureBuilder =
+                        android.media.AudioPlaybackCaptureConfiguration.Builder(projection!!)
+                            .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
+                    if (settings.wholeDevice)
+                        captureBuilder
+                            .addMatchingUsage(AudioAttributes.USAGE_GAME)
+                            .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
+                    else {
+                        val uid =
+                            packageManager.getApplicationInfo(checkNotNull(sourcePackage), 0).uid
+                        check(uid > 0) { "Selected application unavailable" }
+                        captureBuilder.addMatchingUid(uid)
+                    }
+                    captureBuilder.build()
+                }
             try {
                 Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
             } catch (ignored: RuntimeException) {
@@ -333,14 +362,17 @@ class CaptureService : Service() {
                         (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
                             capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))
                 ) {
-                    networkBound = connectivity.bindProcessToNetwork(network)
-                    if (networkBound) break
+                    if (connectivity.bindProcessToNetwork(network)) {
+                        restoreNetwork = { connectivity.bindProcessToNetwork(previousNetwork) }
+                        break
+                    }
                 }
             }
-            if (!networkBound) localRoute = LocalRoute.acquire(receiver.host!!)
+            if (restoreNetwork == null) localRoute = LocalRoute.acquire(receiver.host!!)
             // 低遅延・超低遅延（または低遅延マニュアル）時は Wi-Fi 低遅延ロックと WMM 優先送信を自動有効化する
-            val effectiveNetworkPriority = networkSettings!!.priority || settings!!.isLowLatencyTarget()
-            val allowRootWifiLowLatency = effectiveNetworkPriority && (dedicatedHal || RootConnector.available())
+            val effectiveNetworkPriority = networkSettings.priority || settings.isLowLatencyTarget()
+            val allowRootWifiLowLatency =
+                effectiveNetworkPriority && (dedicatedHal || RootConnector.available())
             networkLease = NetworkLease(this, effectiveNetworkPriority, allowRootWifiLowLatency)
             if (allowRootWifiLowLatency) {
                 idleWifiMonitor = IdleWifiMonitor(this, main, powerManager, networkLease)
@@ -354,26 +386,27 @@ class CaptureService : Service() {
                     if (
                         !RootConnector.openExternal(
                             connectionLifetime,
-                            settings!!.wholeDevice,
+                            settings.wholeDevice,
                             sourcePackage,
                         )
                     )
                         dedicatedHal = false
                 } catch (unavailable: RemoteException) {
-                    RootConnector.close(connectionLifetime)
                     dedicatedHal = false
                 } catch (unavailable: RuntimeException) {
-                    RootConnector.close(connectionLifetime)
                     dedicatedHal = false
                 }
+                if (dedicatedHal && !owner.opened()) return
                 if (!dedicatedHal) setBackend(token, BridgeState.CaptureBackend.FALLBACK)
             }
-            val startingPacketFrames = settings!!.packetFramesForBackend(dedicatedHal)
+            val startingPacketFrames = settings.packetFramesForBackend(dedicatedHal)
             connection.mark(ConnectionTiming.Stage.SENDER)
-            startSender(receiver, settings!!, dedicatedHal, networkSettings!!)
+            if (active !== owner) return
+            var senderId = startSender(receiver, settings, dedicatedHal, networkSettings)
+            if (!owner.bindSender(senderId)) return
             if (dedicatedHal) {
                 var shortPeriodActive =
-                    settings!!.effectiveShortMixerPeriod() &&
+                    settings.effectiveShortMixerPeriod() &&
                         RootHalInput.isShortMixerPeriodAvailable()
                 try {
                     zeroHal =
@@ -401,7 +434,7 @@ class CaptureService : Service() {
                                 null,
                             )
                         }
-                    activeZeroHal = zeroHal
+                    if (!owner.own(zeroHal)) return
                     halNonce = zeroHal.nonce
                     rootInput =
                         PcmPipe(
@@ -410,8 +443,9 @@ class CaptureService : Service() {
                             LongSupplier { System.nanoTime() },
                             PcmPipe.HAL_MAGIC,
                         )
-                    BridgeState.captureRegistration = zeroHal.registration
-                    val activeTiming = if (shortPeriodActive) settings.effectivePhoneTiming() else null
+                    publishRegistration(owner, zeroHal.registration)
+                    val activeTiming =
+                        if (shortPeriodActive) settings.effectivePhoneTiming() else null
                     main.post(
                         Runnable {
                             if (!destroyed && generation.get() == token)
@@ -421,8 +455,7 @@ class CaptureService : Service() {
                     setBackend(
                         token,
                         if (zeroProbe) BridgeState.CaptureBackend.DEDICATED_TEST
-                        else if (shortPeriodActive)
-                            BridgeState.CaptureBackend.DEDICATED_SHORT
+                        else if (shortPeriodActive) BridgeState.CaptureBackend.DEDICATED_SHORT
                         else BridgeState.CaptureBackend.DEDICATED,
                     )
                     if (generation.get() != token) return
@@ -439,25 +472,21 @@ class CaptureService : Service() {
             if (generation.get() != token) return
             if (systemMode && !dedicatedHal) {
                 val opened =
-                    RootConnector.open(sourcePackage, connectionLifetime, settings!!, zeroProbe)
+                    RootConnector.open(sourcePackage, connectionLifetime, settings, zeroProbe)
                 val pipe = opened.pipe
-                systemPipe = pipe
-                BridgeState.captureRegistration = opened.registration
-                if (generation.get() != token) {
-                    closeSystemInput()
-                    return
-                }
+                if (!owner.opened(pipe)) return
+                publishRegistration(owner, opened.registration)
                 val input = AutoCloseInputStream(pipe)
                 rootInput = PcmPipe(input.getChannel(), opened.timed)
                 if (
                     dedicatedHalSupported &&
                         RootHalInput.isShortMixerPeriodAvailable() &&
-                        settings!!.effectiveDeviceBuffer() &&
+                        settings.effectiveDeviceBuffer() &&
                         !deviceBufferSuppressed &&
                         opened.registration != null
                 ) {
                     val app = getApplicationContext()
-                    devicePath =
+                    val devicePath =
                         OwnedAudioPath(
                             OwnedAudioPath.Backend { operation: Int ->
                                 HalInspection.operateRoute(app, opened.registration, operation)
@@ -481,9 +510,9 @@ class CaptureService : Service() {
                             },
                             settings.deviceBufferFrames,
                         )
-                    activeDevicePath = devicePath
+                    if (!owner.own(devicePath)) return
                     devicePath.start()
-                } else if (settings!!.effectiveDeviceBuffer()) {
+                } else if (settings.effectiveDeviceBuffer()) {
                     main.post(
                         Runnable {
                             if (!destroyed && generation.get() == token) {
@@ -498,16 +527,9 @@ class CaptureService : Service() {
                     )
                 }
             } else if (!systemMode) {
-                val captureBuilder =
-                    android.media.AudioPlaybackCaptureConfiguration.Builder(projection!!)
-                        .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
-                if (settings.wholeDevice)
-                    captureBuilder
-                        .addMatchingUsage(AudioAttributes.USAGE_GAME)
-                        .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
-                else captureBuilder.addMatchingUid(musicUid)
-                val capture = captureBuilder.build()
-                fun createProjectionRecorder(sampleRate: Int): AudioRecord? {
+                if (active !== owner) return
+                val capture = checkNotNull(projectionCapture)
+                fun createProjectionRecorder(sampleRate: Int): AudioRecord {
                     val format =
                         android.media.AudioFormat.Builder()
                             .setSampleRate(sampleRate)
@@ -520,41 +542,43 @@ class CaptureService : Service() {
                             AudioFormat.CHANNEL_IN_STEREO,
                             AudioFormat.ENCODING_PCM_16BIT,
                         )
-                    val targetBytes = max(1, sampleRate * settings!!.effectiveBlockMs() / 1000) * 4
-                    val candidate =
-                        android.media.AudioRecord.Builder()
-                            .setAudioFormat(format)
-                            .setAudioPlaybackCaptureConfig(capture)
-                            .setBufferSizeInBytes(max(targetBytes, minimum))
-                            .build()
-                    if (candidate.getState() != AudioRecord.STATE_INITIALIZED) {
-                        candidate.release()
-                        return null
-                    }
-                    candidate.startRecording()
-                    if (candidate.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) {
-                        candidate.release()
-                        return null
-                    }
-                    return candidate
+                    val targetBytes = max(1, sampleRate * settings.effectiveBlockMs() / 1000) * 4
+                    check(minimum > 0)
+                    return android.media.AudioRecord.Builder()
+                        .setAudioFormat(format)
+                        .setAudioPlaybackCaptureConfig(capture)
+                        .setBufferSizeInBytes(max(targetBytes, minimum))
+                        .build()
                 }
-                var projectionRate = PcmResampler.TARGET_RATE
-                recorder = createProjectionRecorder(PcmResampler.TARGET_RATE)
-                if (recorder == null) {
-                    // r_submix が 48000 Hz 固定の端末向けフォールバック
-                    projectionRate = PcmResampler.FALLBACK_RATE
-                    recorder = createProjectionRecorder(PcmResampler.FALLBACK_RATE)
-                }
-                check(recorder != null) { "Recorder unavailable" }
+                val (projectionRate, opened) =
+                    checkNotNull(
+                        openRecorder(
+                            create = ::createProjectionRecorder,
+                            start = { candidate ->
+                                check(candidate.state == AudioRecord.STATE_INITIALIZED)
+                                candidate.startRecording()
+                                candidate.recordingState == AudioRecord.RECORDSTATE_RECORDING
+                            },
+                            release = AudioRecord::release,
+                        ),
+                    ) {
+                        "Recorder unavailable"
+                    }
+                recorder = opened
                 if (projectionRate != PcmResampler.TARGET_RATE) {
-                    val rawBytes = max(1, projectionRate * settings!!.effectiveBlockMs() / 1000) * 4
+                    val rawBytes = max(1, projectionRate * settings.effectiveBlockMs() / 1000) * 4
                     recorderResampler = PcmResampler(projectionRate, PcmResampler.TARGET_RATE)
-                    recorderRawPcm = ByteBuffer.allocateDirect(rawBytes).order(ByteOrder.LITTLE_ENDIAN)
+                    recorderRawPcm =
+                        ByteBuffer.allocateDirect(rawBytes).order(ByteOrder.LITTLE_ENDIAN)
                 }
             }
             connection.mark(ConnectionTiming.Stage.CAPTURE)
-            if (startingPacketFrames != settings!!.packetFramesForBackend(dedicatedHal))
-                startSender(receiver, settings!!, dedicatedHal, networkSettings!!)
+            if (active !== owner) return
+            if (startingPacketFrames != settings.packetFramesForBackend(dedicatedHal)) {
+                senderId = startSender(receiver, settings, dedicatedHal, networkSettings)
+                if (!owner.bindSender(senderId)) return
+            }
+            if (active !== owner) return
             NativeSender.inputReady()
             val basePcmBytes = settings.samplesPerRead() * 2
             val pcmCapacity =
@@ -625,8 +649,8 @@ class CaptureService : Service() {
                             nowPlaying =
                                 NowPlayingPublisher(
                                     this,
-                                    connectionLifetime!!,
-                                    NativeSender.instanceId(),
+                                    connectionLifetime,
+                                    senderId,
                                 )
                         } catch (_: RuntimeException) {
                             /* メタデータを取得できなくても音声の送信を続ける。 */
@@ -635,6 +659,7 @@ class CaptureService : Service() {
                     main.post(
                         Runnable {
                             if (generation.get() != token || destroyed) return@Runnable
+                            if (!owner.ready(senderId)) return@Runnable
                             BridgeState.connected = true
                             deleteFile("last-capture-error.txt")
                             BridgeState.status = R.string.playing
@@ -683,8 +708,8 @@ class CaptureService : Service() {
                     }
                     val lowLatencyWait = settings.isLowLatencyTarget()
                     while (
-                        !NativeSender.write(pcm, read) &&
-                            generation.get() == token &&
+                        active === owner &&
+                            !NativeSender.write(pcm, read) &&
                             NativeSender.state() == 2
                     ) Thread.sleep(if (lowLatencyWait) 1L else 2L)
                     if (acoustic != null && generation.get() == token && NativeSender.state() == 2)
@@ -704,17 +729,19 @@ class CaptureService : Service() {
                     }
                 } catch (ignored: IOException) {}
             }
-            failure = if (systemMode && !started) R.string.connection_failed else R.string.capture_failed
+            failure =
+                if (systemMode && !started) R.string.connection_failed else R.string.capture_failed
         } finally {
-            if (zeroHal != null) {
-                zeroHal.close()
-                if (activeZeroHal == zeroHal) activeZeroHal = null
+            owner.close()
+            recorder?.let {
+                releaseCaptureResource { it.stop() }
+                releaseCaptureResource { it.release() }
             }
             try {
                 try {
                     openFileOutput("last-connection.txt", Context.MODE_PRIVATE).use { diagnostics ->
                         diagnostics.write(
-                            NativeSender.diagnostic()!!.toByteArray(StandardCharsets.UTF_8),
+                            NativeSender.diagnostic().orEmpty().toByteArray(StandardCharsets.UTF_8),
                         )
                         diagnostics.write(
                             (("\ncapturedFrames=" +
@@ -722,21 +749,21 @@ class CaptureService : Service() {
                                     " signalBlocks=" +
                                     signalBlocks +
                                     " wholeDevice=" +
-                                    settings!!.wholeDevice +
+                                    settings.wholeDevice +
                                     " bufferMs=" +
-                                    settings!!.effectiveBufferMs() +
+                                    settings.effectiveBufferMs() +
                                     " blockMs=" +
-                                    settings!!.effectiveBlockMs() +
+                                    settings.effectiveBlockMs() +
                                     " latencyMs=" +
-                                    settings!!.requestedPresentationMs() +
+                                    settings.requestedPresentationMs() +
                                     " receiverMinimumMs=" +
-                                    settings!!.requestedReceiverMinimumMs() +
+                                    settings.requestedReceiverMinimumMs() +
                                     " receiverMaximumMs=" +
-                                    settings!!.requestedReceiverMaximumMs() +
+                                    settings.requestedReceiverMaximumMs() +
                                     " independentTiming=" +
                                     settings.receiverTiming!!.independent +
                                     " profile=" +
-                                    settings!!.profile() +
+                                    settings.profile() +
                                     " compressedAudio=" +
                                     settings.compressedAudio +
                                     " nativePcm=" +
@@ -744,49 +771,39 @@ class CaptureService : Service() {
                                     " ambientLlvad=" +
                                     settings.effectiveAmbientLowLatency() +
                                     " adaptiveBuffer=" +
-                                    settings!!.effectiveAdaptiveBuffer() +
+                                    settings.effectiveAdaptiveBuffer() +
                                     "\n"))
                                 .toByteArray(StandardCharsets.UTF_8),
                         )
                     }
-                } catch (ignored: IOException) {}
-                if (devicePath != null) devicePath.close()
-                closeSystemInput()
-                if (recorder != null) {
-                    try {
-                        recorder.stop()
-                    } catch (ignored: IllegalStateException) {}
-                    recorder.release()
-                }
+                } catch (_: Exception) {}
                 val response = ReceiverRejection.fromNative(NativeSender.receiverRejection())
-                if (!destroyed && generation.get() == token) response!!.save(this)
-                nowPlaying?.close()
+                releaseCaptureResource { nowPlaying?.close() }
                 NativeSender.stop()
                 if (zeroHal != null)
                     CaptureService.halCleanupUnconfirmed = !zeroHal.awaitCleanup(5000)
-                if (localRoute != null) localRoute.close()
-                if (networkBound) connectivity.bindProcessToNetwork(previousNetwork)
-                val wasStarted: Boolean = started
+                releaseCaptureResource { localRoute?.close() }
+                releaseCaptureResource { restoreNetwork?.invoke() }
                 val message: Int = failure
                 main.post(
                     Runnable {
                         if (destroyed || generation.get() != token) return@Runnable
-                        BridgeState.connected = false
-                        BridgeState.networkTiming = null
-                        BridgeState.selected = null
+                        active = null
+                        BridgeState.endConnection()
                         BridgeState.status = message
                         BridgeState.receiverRejection = response
+                        response?.save(this)
                         BridgeState.publish()
-                        if (response!!.code !== 0)
+                        complete(token, false)
+                        if (response != null && response.code != 0)
                             getSystemService<NotificationManager?>(NotificationManager::class.java)
-                                ?.notify(1, notification(response!!.message(this, false)))
-                        if (!wasStarted) complete(token, false)
+                                ?.notify(1, notification(response.message(this, false)))
                     },
                 )
             } finally {
-                if (idleWifiMonitor != null) idleWifiMonitor.close()
-                if (networkLease != null) networkLease.close()
-                if (wake.isHeld()) wake.release()
+                releaseCaptureResource { idleWifiMonitor?.close() }
+                releaseCaptureResource { networkLease?.close() }
+                releaseCaptureResource { if (wake?.isHeld == true) wake.release() }
             }
         }
     }
@@ -796,7 +813,7 @@ class CaptureService : Service() {
         settings: StreamSettings,
         dedicatedHal: Boolean,
         networkSettings: NetworkSettings,
-    ) {
+    ): Long =
         NativeSender.start(
             receiver.host,
             receiver.port,
@@ -817,40 +834,26 @@ class CaptureService : Service() {
             networkSettings.priority || settings.isLowLatencyTarget(),
             true,
         )
-    }
 
     fun disconnect() {
         cancelPending()
         generation.incrementAndGet()
-        closeSystemInput()
-        BridgeState.selected = null
-        BridgeState.connected = false
-        BridgeState.networkTiming = null
+        retireInput()
         BridgeState.status = R.string.sharing
         BridgeState.publish()
         getSystemService<NotificationManager?>(NotificationManager::class.java)
             ?.notify(1, notification(getString(R.string.sharing)))
     }
 
-    private fun closeSystemInput() {
-        val zeroHal: RootHalInput? = activeZeroHal
-        activeZeroHal = null
-        if (zeroHal != null) zeroHal.close()
-        BridgeState.captureRegistration = null
-        BridgeState.phonePath = null
-        val devicePath: OwnedAudioPath? = activeDevicePath
-        activeDevicePath = null
-        if (devicePath != null) devicePath.close()
-        val pipe: ParcelFileDescriptor? = systemPipe
-        systemPipe = null
-        if (pipe == null) {
-            RootConnector.close(lifetime)
-            return
-        }
-        try {
-            pipe.close()
-        } catch (ignored: IOException) {}
-        RootConnector.close(lifetime)
+    private fun publishRegistration(owner: CaptureGeneration<IBinder>, registration: String?) {
+        main.post { if (active === owner) BridgeState.captureRegistration = registration }
+    }
+
+    private fun retireInput() {
+        val old = active
+        active = null
+        old?.close()
+        BridgeState.endConnection()
     }
 
     private fun setBackend(token: Int, backend: BridgeState.CaptureBackend?) {
@@ -944,18 +947,13 @@ class CaptureService : Service() {
         destroyed = true
         cancelPending()
         generation.incrementAndGet()
-        closeSystemInput()
+        retireInput()
         if (projection != null) {
             projection!!.unregisterCallback(projectionCallback)
             projection!!.stop()
             projection = null
         }
         BridgeState.capture = null
-        BridgeState.selected = null
-        BridgeState.connected = false
-        BridgeState.pipeline = null
-        BridgeState.networkTiming = null
-        BridgeState.activePhoneTiming = null
         BridgeState.status = R.string.idle
         BridgeState.publish()
         stopForeground(Service.STOP_FOREGROUND_REMOVE)
@@ -1060,9 +1058,8 @@ class CaptureService : Service() {
     }
 
     /**
-     * 画面オン／オフと実 PCM 有音状態を監視し、スリープかつ 15 秒連続無音時のみ
-     * Wi-Fi 強制低遅延モードを一時解除（電池優先）する。画面点灯またはゲーム・音楽等の
-     * あらゆる有音 PCM 検出で、再接続せずに即座に低遅延へ復帰させる。
+     * 画面オン／オフと実 PCM 有音状態を監視し、スリープかつ 15 秒連続無音時のみ Wi-Fi 強制低遅延モードを一時解除（電池優先）する。画面点灯またはゲーム・音楽等の あらゆる有音
+     * PCM 検出で、再接続せずに即座に低遅延へ復帰させる。
      */
     private class IdleWifiMonitor(
         private val context: Context,
