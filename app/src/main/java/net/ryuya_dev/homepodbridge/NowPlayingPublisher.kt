@@ -70,6 +70,30 @@ internal class NowPlayingPublishPolicy(
     }
 }
 
+/** セッション確立中はコールバックで変化を受け取り、未検出が続く間は探索間隔を段階的に延ばす。 */
+internal class NowPlayingPollCadence {
+    private var consecutiveMisses = 0
+
+    fun nextDelayMs(hasSession: Boolean): Long {
+        if (hasSession) {
+            reset()
+            return ACTIVE_POLL_INTERVAL_MS
+        }
+        val delayMs = IDLE_POLL_INTERVALS_MS[consecutiveMisses]
+        if (consecutiveMisses < IDLE_POLL_INTERVALS_MS.lastIndex) consecutiveMisses++
+        return delayMs
+    }
+
+    fun reset() {
+        consecutiveMisses = 0
+    }
+
+    private companion object {
+        const val ACTIVE_POLL_INTERVAL_MS = 15_000L
+        val IDLE_POLL_INTERVALS_MS = longArrayOf(2_000L, 4_000L, 8_000L, 15_000L)
+    }
+}
+
 /** 接続単位のNow Playingリーダー。Bitmap処理とBinder通信を音声・UIスレッドから分離して実行する。 */
 internal class NowPlayingPublisher(
     context: Context,
@@ -81,6 +105,7 @@ internal class NowPlayingPublisher(
     private val handler = Handler(thread.looper)
     private val closed = AtomicBoolean()
     private val publishPolicy = NowPlayingPublishPolicy()
+    private val pollCadence = NowPlayingPollCadence()
     private var controller: MediaController? = null
     private var title = ""
     private var artist = ""
@@ -106,16 +131,17 @@ internal class NowPlayingPublisher(
                 } catch (_: RuntimeException) {
                     bind(null)
                 }
-                if (!closed.get()) {
-                    // セッション確立後はコールバック駆動のためポーリング間隔を広げてBinder IPCを削減する
-                    val delayMs = if (controller != null) ACTIVE_POLL_INTERVAL_MS else IDLE_POLL_INTERVAL_MS
-                    handler.postDelayed(this, delayMs)
-                }
+                scheduleNextPoll()
             }
         }
 
     init {
         handler.post(poll)
+    }
+
+    private fun scheduleNextPoll() {
+        if (closed.get()) return
+        handler.postDelayed(poll, pollCadence.nextDelayMs(hasSession = controller != null))
     }
 
     private fun bind(token: MediaSession.Token?) {
@@ -143,13 +169,20 @@ internal class NowPlayingPublisher(
                     }
 
                     override fun onSessionDestroyed() {
-                        if (controller === next) bind(null)
+                        if (controller !== next || closed.get()) return
+                        bind(null)
+                        // 確立中の予約を取り消し、切断から2秒後に次のセッションを探す。
+                        handler.removeCallbacks(poll)
+                        scheduleNextPoll()
                     }
                 }
             callback = cb
             next.registerCallback(cb, handler)
             updateMetadata(next.metadata)
-        } else updateMetadata(null)
+        } else {
+            pollCadence.reset()
+            updateMetadata(null)
+        }
     }
 
     private fun updateMetadata(metadata: MediaMetadata?) {
@@ -160,7 +193,8 @@ internal class NowPlayingPublisher(
                     metadata?.getText(key)?.toString()?.takeIf { it.isNotBlank() }
                 }
                 ?.take(1024) ?: ""
-        val nextTitle = text(MediaMetadata.METADATA_KEY_TITLE, MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
+        val nextTitle =
+            text(MediaMetadata.METADATA_KEY_TITLE, MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
         val nextArtist =
             text(
                 MediaMetadata.METADATA_KEY_ARTIST,
@@ -168,7 +202,8 @@ internal class NowPlayingPublisher(
                 MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE,
             )
         val nextAlbum = text(MediaMetadata.METADATA_KEY_ALBUM)
-        val nextDuration = metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION)?.takeIf { it > 0 } ?: -1L
+        val nextDuration =
+            metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION)?.takeIf { it > 0 } ?: -1L
         val nextCover = artwork(metadata)
         val changed =
             nextTitle != title ||
@@ -238,7 +273,9 @@ internal class NowPlayingPublisher(
                 playing,
                 duration,
             )
-        if (!force && !publishPolicy.shouldPublish(metadataRevision, playing, position, nowElapsed)) {
+        if (
+            !force && !publishPolicy.shouldPublish(metadataRevision, playing, position, nowElapsed)
+        ) {
             return
         }
         NativeSender.nowPlaying(
@@ -266,10 +303,5 @@ internal class NowPlayingPublisher(
                 thread.quitSafely()
             }
         }
-    }
-
-    companion object {
-        private const val ACTIVE_POLL_INTERVAL_MS = 5_000L
-        private const val IDLE_POLL_INTERVAL_MS = 2_000L
     }
 }
