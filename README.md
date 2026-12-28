@@ -1,6 +1,6 @@
 # HomePod Bridge
 
-[日本語](README.md) · [English](README.en.md)
+**日本語** | [English](README.en.md) | [한국어](docs/README.ko.md) | [简体中文](docs/README.zh-CN.md) | [繁體中文](docs/README.zh-TW.md) | [Русский](docs/README.ru.md) | [Português (BR)](docs/README.pt-BR.md) | [Bahasa Indonesia](docs/README.id.md) | [Türkçe](docs/README.tr.md) | [Español](docs/README.es.md)
 
 Android 端末の音声を **AirPlay 2** で HomePod / HomePod mini へ送信する Android アプリ兼 Vector（Xposed）モジュールです。インストールには **Android 15（API 35）以降** が必要です。
 
@@ -25,11 +25,14 @@ Galaxy（One UI）に加えて、AOSP ベースの他社 Android 端末（arrows
   - **スリープ中に無音が 15 秒続くと、節電のため Wi-Fi 強制低遅延モードを自動で一時解除**します。画面が点灯するか、音楽・ゲーム・動画・ブラウザ・通知などの音声が再開すると、**再接続・音量リセットなしで即座に復帰**します。
 - **ハードウェア音量キー・システム音量パネル連動**
   - 端末全体モードで接続中は、端末の音量操作を HomePod 音量へ連動します（ユーザー補助サービス不要）。
-- **曲情報（Now Playing）送信**
+- **曲情報（Now Playing）送信と省電力ポーリング**
   - 再生中の曲名・アーティスト・アルバム名・アートワーク・再生位置を HomePod へ送信します（iPhone からの再生表示にも反映されます）。
+  - 曲情報更新は省電力化されており、セッション確立中は 15 秒間隔、未確立時は段階バックオフで不要な起床・処理を抑えます。
 - **幅広い端末への自動適合**
   - AIDL Audio HAL 搭載の対応 root 端末では専用の低遅延取り込み経路・短縮ミキサー周期（約 1.09 ms）を利用できます。
   - HIDL Audio HAL 端末や 48 kHz 固定の `r_submix` 端末では、自動で System UI 経路＋リアルタイム 48 kHz → 44.1 kHz 変換へ切り替わります。
+- **全 10 言語対応**
+  - 日本語・英語・韓国語・簡体字中国語・繁体字中国語・ロシア語・ポルトガル語（ブラジル）・インドネシア語・トルコ語・スペイン語の全 10 言語に対応し、Android のアプリ別言語設定（`locales_config.xml`）に対応します。
 
 ---
 
@@ -49,7 +52,7 @@ Galaxy（One UI）に加えて、AOSP ベースの他社 Android 端末（arrows
 
 ## 導入手順
 
-どちらのモードでも、まず [OneUI Mods Manager](https://github.com/OneUI-Mods/OneUIModsManager) または [GitHub Releases](https://github.com/OneUI-Mods/HomePodBridge/releases/latest) から最新安定版（`v0.2.34`）の署名済み release APK をインストールします。
+どちらのモードでも、まず [OneUI Mods Manager](https://github.com/OneUI-Mods/OneUIModsManager) または [GitHub Releases](https://github.com/OneUI-Mods/HomePodBridge/releases/latest) から最新安定版（`v0.2.39`）の署名済み release APK をインストールします。
 
 ### システム連携モード（推奨・Android 15〜17）
 
@@ -125,7 +128,7 @@ Galaxy（One UI）に加えて、AOSP ベースの他社 Android 端末（arrows
 
 JDK 27、Android SDK / Build Tools 37、NDK `30.0.16248370`、CMake `4.1.2` を使用します。
 
-release APK は R8 によるコード圧縮とリソース縮小を有効にし、ネイティブライブラリを `arm64-v8a`、言語リソースを英語・日本語に絞って軽量化しています。
+release APK は R8 によるコード圧縮・リソース縮小とネイティブバイナリのサイズ最適化（`-Os`）を有効にし、ネイティブライブラリを `arm64-v8a` のみ、言語リソースを対応する全 10 言語（`en` / `ja` / `ko` / `zh-CN` / `zh-TW` / `ru` / `pt-BR` / `id` / `tr` / `es`）に絞って軽量化しています。
 
 ```sh
 ./gradlew :app:testDebugUnitTest :app:lintRelease :app:assembleRelease

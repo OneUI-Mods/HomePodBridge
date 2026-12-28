@@ -1,6 +1,6 @@
 # HomePod Bridge
 
-[日本語](README.md) · [English](README.en.md)
+[日本語](README.md) | **English** | [한국어](docs/README.ko.md) | [简体中文](docs/README.zh-CN.md) | [繁體中文](docs/README.zh-TW.md) | [Русский](docs/README.ru.md) | [Português (BR)](docs/README.pt-BR.md) | [Bahasa Indonesia](docs/README.id.md) | [Türkçe](docs/README.tr.md) | [Español](docs/README.es.md)
 
 An Android app and Vector (Xposed) module that streams Android audio to a HomePod / HomePod mini over **AirPlay 2**. Requires **Android 15 (API 35) or later**.
 
@@ -25,11 +25,14 @@ HomePod Bridge works on Galaxy (One UI) and AOSP-based Android devices from othe
   - **Automatically pauses forced Wi-Fi low-latency after 15 seconds of continuous silence while the screen is off**, and **instantly resumes without reconnecting or resetting volume** as soon as the screen turns on or any audio plays (music, games, video, browser, notifications).
 - **Hardware Volume Keys & System Volume Panel**
   - In whole-device mode, phone volume controls steer HomePod volume through System UI APIs without an accessibility service.
-- **Now Playing Metadata**
+- **Now Playing Metadata & Power-Efficient Polling**
   - Sends track title, artist, album, artwork, and playback position to HomePod (also visible when inspecting HomePod from an iPhone).
+  - Metadata polling is power-optimized: 15-second cadence while a session is established and stepped backoff when no session is active to avoid unnecessary wakeups.
 - **Automatic Device Adaptation**
   - Uses the dedicated low-latency HAL capture path and short mixer period (~1.09 ms) on compatible rooted AIDL Audio HAL devices.
   - On HIDL Audio HAL devices or 48 kHz-only `r_submix` configurations, automatically falls back to the System UI capture path with real-time 48 kHz → 44.1 kHz resampling.
+- **Full 10-Language Localization**
+  - Available in English, Japanese, Korean, Simplified Chinese, Traditional Chinese, Russian, Portuguese (Brazil), Indonesian, Turkish, and Spanish, with Android per-app language settings (`locales_config.xml`) support.
 
 ---
 
@@ -49,7 +52,7 @@ HomePod Bridge works on Galaxy (One UI) and AOSP-based Android devices from othe
 
 ## Setup
 
-For either mode, first install the signed release APK for the latest stable version (`v0.2.34`) from [OneUI Mods Manager](https://github.com/OneUI-Mods/OneUIModsManager) or [GitHub Releases](https://github.com/OneUI-Mods/HomePodBridge/releases/latest).
+For either mode, first install the signed release APK for the latest stable version (`v0.2.39`) from [OneUI Mods Manager](https://github.com/OneUI-Mods/OneUIModsManager) or [GitHub Releases](https://github.com/OneUI-Mods/HomePodBridge/releases/latest).
 
 ### System Integration Mode (Recommended, Android 15–17)
 
@@ -125,7 +128,7 @@ The **Diagnostics** tab displays connection preparation stages, UDP send errors,
 
 Uses JDK 27, Android SDK / Build Tools 37, NDK `30.0.16248370`, and CMake `4.1.2`.
 
-To keep the release APK small, the build uses R8 code shrinking and resource shrinking, packages native libraries only for `arm64-v8a`, and includes only English and Japanese language resources.
+To keep the release APK small, the build uses R8 code shrinking, resource shrinking, and native binary size optimization (`-Os`), packages native libraries only for `arm64-v8a`, and includes only the 10 supported language locales (`en`, `ja`, `ko`, `zh-CN`, `zh-TW`, `ru`, `pt-BR`, `id`, `tr`, `es`).
 
 ```sh
 ./gradlew :app:testDebugUnitTest :app:lintRelease :app:assembleRelease
