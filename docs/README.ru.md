@@ -147,3 +147,9 @@ python3 tools/check_apk.py app/build/outputs/apk/release/app-release-unsigned.ap
 Проект распространяется под лицензией **Apache-2.0**. Транспорт AirPlay 2 основан на [airplay2-sender-cpp](https://github.com/akustikrausch/airplay2-sender-cpp) на коммите, зафиксированном в [UPSTREAM.txt](../third_party/airplay2-sender-cpp/UPSTREAM.txt). Лицензии и уведомления об авторских правах для Mbed TLS, кодека Apple ALAC и других компонентов доступны в приложении в разделе **Тюнинг → Лицензии открытого ПО**.
 
 Исходный код и APK AirMusic не использовались. Проект не связан с Apple, Samsung, FCNT, AirMusic или Vector.
+
+## Поддержать разработку
+
+Если этот проект вам полезен, вы можете поддержать мою работу через [GitHub Sponsors](https://github.com/sponsors/ryuya0124).
+
+[![Поддержать разработку](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)

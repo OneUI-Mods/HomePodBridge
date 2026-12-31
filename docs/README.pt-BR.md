@@ -147,3 +147,9 @@ Consulte:
 Licenciado sob **Apache-2.0**. O transporte AirPlay 2 usa [airplay2-sender-cpp](https://github.com/akustikrausch/airplay2-sender-cpp) no commit registrado em [UPSTREAM.txt](../third_party/airplay2-sender-cpp/UPSTREAM.txt). As licenças e avisos de direitos autorais do Mbed TLS, do codec Apple ALAC e de outros componentes estão disponíveis no app em **Ajustes → Licenças de código aberto**.
 
 Nenhum código-fonte ou APK do AirMusic foi reutilizado. Não é afiliado à Apple, Samsung, FCNT, AirMusic ou Vector.
+
+## Apoie o desenvolvimento
+
+Se este projeto é útil para você, considere apoiar meu trabalho pelo [GitHub Sponsors](https://github.com/sponsors/ryuya0124).
+
+[![Apoie o desenvolvimento](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)

@@ -147,3 +147,9 @@ Lihat juga:
 Dilisensikan di bawah **Apache-2.0**. Transportasi AirPlay 2 menggunakan [airplay2-sender-cpp](https://github.com/akustikrausch/airplay2-sender-cpp) pada commit yang dicatat dalam [UPSTREAM.txt](../third_party/airplay2-sender-cpp/UPSTREAM.txt). Lisensi dan pemberitahuan hak cipta untuk Mbed TLS, codec Apple ALAC, serta komponen lainnya tersedia di dalam aplikasi pada **Setelan → Lisensi sumber terbuka**.
 
 Tidak ada kode sumber maupun APK AirMusic yang digunakan kembali. Aplikasi ini tidak berafiliasi dengan Apple, Samsung, FCNT, AirMusic, atau Vector.
+
+## Dukung pengembangan
+
+Jika proyek ini bermanfaat bagi Anda, Anda bisa mendukung pengembangannya melalui [GitHub Sponsors](https://github.com/sponsors/ryuya0124).
+
+[![Dukung pengembangan](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)

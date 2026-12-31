@@ -147,3 +147,9 @@ python3 tools/check_apk.py app/build/outputs/apk/release/app-release-unsigned.ap
 本專案採用 **Apache-2.0** 授權。AirPlay 2 傳送端採用 [airplay2-sender-cpp](https://github.com/akustikrausch/airplay2-sender-cpp)，上游提交版本記錄於 [UPSTREAM.txt](../third_party/airplay2-sender-cpp/UPSTREAM.txt)。Mbed TLS、Apple ALAC 編解碼器及其他元件的授權與著作權聲明，皆可於應用程式內的 **微調 → 開源授權條款** 檢視。
 
 本專案未挪用任何 AirMusic 原始碼或 APK，亦非 Apple、Samsung、FCNT、AirMusic 或 Vector 之官方應用程式。
+
+## 支持開發
+
+如果這個專案對你有幫助，歡迎透過 [GitHub Sponsors](https://github.com/sponsors/ryuya0124) 支持我的開發工作。
+
+[![支持開發](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)

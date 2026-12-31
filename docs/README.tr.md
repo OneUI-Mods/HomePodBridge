@@ -147,3 +147,9 @@ Ayrıntılar için:
 **Apache-2.0** lisansı altında dağıtılmaktadır. AirPlay 2 aktarımı, [UPSTREAM.txt](../third_party/airplay2-sender-cpp/UPSTREAM.txt) dosyasında kaydedilen commit üzerinden [airplay2-sender-cpp](https://github.com/akustikrausch/airplay2-sender-cpp) kütüphanesini kullanır. Mbed TLS, Apple ALAC kodeği ve diğer bileşenlere ait lisanslar ile telif hakkı bildirimleri uygulama içinde **Ayar → Açık kaynak lisansları** bölümünde yer alır.
 
 Hiçbir AirMusic kaynak kodu veya APK'si yeniden kullanılmamıştır. Apple, Samsung, FCNT, AirMusic veya Vector ile herhangi bir bağlantısı yoktur.
+
+## Geliştirmeye destek olun
+
+Bu projeyi yararlı bulduysanız çalışmalarıma [GitHub Sponsors](https://github.com/sponsors/ryuya0124) üzerinden destek olabilirsiniz.
+
+[![Geliştirmeye destek olun](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)

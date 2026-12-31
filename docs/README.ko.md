@@ -147,3 +147,9 @@ python3 tools/check_apk.py app/build/outputs/apk/release/app-release-unsigned.ap
 본 프로젝트는 **Apache-2.0** 라이선스를 따릅니다. AirPlay 2 전송부는 [airplay2-sender-cpp](https://github.com/akustikrausch/airplay2-sender-cpp)를 사용하며 업스트림 커밋은 [UPSTREAM.txt](../third_party/airplay2-sender-cpp/UPSTREAM.txt)에 기록되어 있습니다. Mbed TLS, Apple ALAC 코덱 및 기타 구성 요소의 라이선스와 저작권 고지는 앱 내 **조정 → 오픈소스 라이선스**에서 확인할 수 있습니다.
 
 AirMusic의 소스 코드나 APK는 일절 재사용하지 않았습니다. Apple, Samsung, FCNT, AirMusic, Vector의 공식 앱이 아닙니다.
+
+## 개발 후원하기
+
+이 프로젝트가 도움이 되었다면 [GitHub Sponsors](https://github.com/sponsors/ryuya0124)를 통해 개발을 후원해 주세요.
+
+[![개발 후원하기](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)
