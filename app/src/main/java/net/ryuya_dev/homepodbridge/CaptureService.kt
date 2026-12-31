@@ -446,10 +446,13 @@ class CaptureService : Service() {
                     publishRegistration(owner, zeroHal.registration)
                     val activeTiming =
                         if (shortPeriodActive) settings.effectivePhoneTiming() else null
+                    val activeReserve = zeroHal.reserveFrames
                     main.post(
                         Runnable {
-                            if (!destroyed && generation.get() == token)
+                            if (!destroyed && generation.get() == token) {
                                 BridgeState.activePhoneTiming = activeTiming
+                                BridgeState.activeReserveFrames = activeReserve
+                            }
                         },
                     )
                     setBackend(

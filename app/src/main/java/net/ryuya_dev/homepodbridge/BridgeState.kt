@@ -40,6 +40,7 @@ object BridgeState {
     @JvmField var networkTiming: NetworkTiming? = null
     @JvmField var connectionTiming: ConnectionTiming? = null
     @JvmField var activePhoneTiming: PhoneTiming? = null
+    @JvmField var activeReserveFrames: Int? = null
     @JvmField @Volatile var captureRegistration: String? = null
     @JvmField @Volatile var phonePath: OwnedAudioPath.Update? = null
     @JvmField var status: Int = R.string.idle
@@ -78,6 +79,7 @@ object BridgeState {
         phonePath = null
         networkTiming = null
         activePhoneTiming = null
+        activeReserveFrames = null
         pipeline = null
         timing = null
     }

@@ -5,10 +5,6 @@ import android.os.Parcel
 import android.os.Parcelable
 import android.os.Parcelable.Creator
 import android.os.Process
-import net.ryuya_dev.homepodbridge.TextCompatibility
-import net.ryuya_dev.homepodbridge.compat.DexSymbols
-import net.ryuya_dev.homepodbridge.compat.compatibleField
-import net.ryuya_dev.homepodbridge.compat.compatibleMethod
 import java.io.FileDescriptor
 import java.io.FileInputStream
 import java.io.IOException
@@ -38,15 +34,20 @@ import kotlin.jvm.JvmField
 import kotlin.jvm.JvmOverloads
 import kotlin.jvm.JvmStatic
 import kotlin.jvm.Synchronized
+import net.ryuya_dev.homepodbridge.AudioServiceRecovery
+import net.ryuya_dev.homepodbridge.TextCompatibility
+import net.ryuya_dev.homepodbridge.compat.DexSymbols
+import net.ryuya_dev.homepodbridge.compat.compatibleField
+import net.ryuya_dev.homepodbridge.compat.compatibleMethod
 import org.json.JSONArray
 import org.json.JSONObject
 
-/* Bounded virtual-route probes; data operations use only self-owned streams and fixed zeros. */
+/** 仮想経路の診断は自分のストリームと固定の無音データだけに限定する。 */
 class HalPortProbe
 private constructor(nonce: UUID, rate: Int, fast: Boolean, registration: String?) :
     OwnedHalResources.Backend {
     private val state: ReadOnlyHalState = ReadOnlyHalState()
-    private val epoch: String? = HalPortProbe.epoch()
+    private val epoch: String = HalPortProbe.epoch()
     private val address: String
     private val tag: OwnedHalResources.Tag
     private val rate: Int
@@ -87,17 +88,18 @@ private constructor(nonce: UUID, rate: Int, fast: Boolean, registration: String?
             throw SecurityException("Unexpected policy registration")
         address = if (registration == null) "HomePodBridgeDirect:" + nonce else registration
         val marker: Int = (nonce.hashCode() and 0x07ffffff) or 0x40000000
+        val mixes = MixPortIds.read(state)
         tag =
             OwnedHalResources.Tag(
                 "HomePodBridgeDirect:" + nonce,
-                3,
-                4,
+                mixes.output,
+                mixes.input,
                 marker,
                 marker xor 0x20000000,
             )
     }
 
-    /* Borrow a policy-owned input port, owning only the newly returned config and patch IDs. */
+    /** ポリシーから入力ポートを借り、今回作成した設定とパッチだけを管理する。 */
     fun interface Ready {
         @Throws(Exception::class) fun run()
     }
@@ -138,7 +140,7 @@ private constructor(nonce: UUID, rate: Int, fast: Boolean, registration: String?
                 ledger!!.closed(s!!.config)
                 s!!.closed = true
             } catch (ignored: Exception) {
-                // Binder failure does not prove that the module or stream has gone away.
+                // Binder の失敗だけでは、モジュールやストリームの解放を確認できない。
             } finally {
                 if (s!!.descriptor != null) s!!.descriptor!!.close()
             }
@@ -266,7 +268,7 @@ private constructor(nonce: UUID, rate: Int, fast: Boolean, registration: String?
             val bit =
                 DexSymbols.findClass(
                         "android.media.audio.common." +
-                            (if (input) "AudioInputFlags" else "AudioOutputFlags")
+                            (if (input) "AudioInputFlags" else "AudioOutputFlags"),
                     )
                     .compatibleField("FAST")
                     .getInt(null)
@@ -285,8 +287,12 @@ private constructor(nonce: UUID, rate: Int, fast: Boolean, registration: String?
         }
         var ext = ReadOnlyHalState.field(port, "ext")
         if (mix) {
-            if ((input && portId != tag.inputMix) || (!input && portId != tag.outputMix))
-                throw SecurityException()
+            val expected = if (input) MixPortIds.Direction.INPUT else MixPortIds.Direction.OUTPUT
+            if (
+                portId != (if (input) tag.inputMix else tag.outputMix) ||
+                    MixPortIds.direction(port) != expected
+            )
+                throw SecurityException("Mix port changed")
             val detail =
                 ReadOnlyHalState.call(ext!!, "getMix")!!.javaClass.getConstructor().newInstance()
             HalPortProbe.number(
@@ -309,11 +315,13 @@ private constructor(nonce: UUID, rate: Int, fast: Boolean, registration: String?
             snapshot()!!
                 .ports!!
                 .stream()
-                .noneMatch({ p ->
-                    p!!.id === portId &&
-                        address == p!!.address &&
-                        p!!.type === (if (input) 11 else 143)
-                })
+                .noneMatch(
+                    { p ->
+                        p!!.id === portId &&
+                            address == p!!.address &&
+                            p!!.type === (if (input) 11 else 143)
+                    },
+                )
         )
             throw SecurityException("Not an owned virtual device")
         requested.javaClass.compatibleField("ext").set(requested, ext)
@@ -328,14 +336,14 @@ private constructor(nonce: UUID, rate: Int, fast: Boolean, registration: String?
             val accepted = reply.readBoolean()
             val suggested =
                 reply.readTypedObject<Any?>(
-                    (requested.javaClass.compatibleField("CREATOR").get(null) as Creator<Any?>?)!!
+                    (requested.javaClass.compatibleField("CREATOR").get(null) as Creator<Any?>?)!!,
                 )
             val id: Int = if (suggested == null) 0 else ReadOnlyHalState.integer(suggested, "id")
             check(
                 !(!accepted ||
                     id <= 0 ||
                     before!!.configs!!.stream().anyMatch({ c -> c!!.id === id }) ||
-                    ReadOnlyHalState.integer(suggested!!, "portId") != portId)
+                    ReadOnlyHalState.integer(suggested!!, "portId") != portId),
             ) {
                 "Port format rejected: " + suggested
             }
@@ -442,7 +450,7 @@ private constructor(nonce: UUID, rate: Int, fast: Boolean, registration: String?
                 reply.readTypedObject<Any?>(
                     (DexSymbols.findClass("android.media.audio.common.AudioPort")
                         .compatibleField("CREATOR")
-                        .get(null) as Creator<Any?>?)!!
+                        .get(null) as Creator<Any?>?)!!,
                 )
             val id = ReadOnlyHalState.integer(returned!!, "id")
             val current = snapshot()
@@ -450,9 +458,11 @@ private constructor(nonce: UUID, rate: Int, fast: Boolean, registration: String?
                 current!!
                     .ports!!
                     .stream()
-                    .noneMatch({ p ->
-                        p!!.id === id && p!!.type === type && address == p!!.address
-                    })
+                    .noneMatch(
+                        { p ->
+                            p!!.id === id && p!!.type === type && address == p!!.address
+                        },
+                    )
             )
                 throw SecurityException("Created port identity changed")
             return id
@@ -470,7 +480,7 @@ private constructor(nonce: UUID, rate: Int, fast: Boolean, registration: String?
         fun policyCapture(
             address: String,
             nonce: UUID,
-            target: Int,
+            target: Int?,
             forwardZero: Boolean,
         ): JSONObject {
             return inputSession(
@@ -493,7 +503,7 @@ private constructor(nonce: UUID, rate: Int, fast: Boolean, registration: String?
         fun inputSession(
             address: String,
             nonce: UUID,
-            target: Int,
+            target: Int?,
             forwardZero: Boolean,
             live: Boolean,
             zeroOnly: Boolean,
@@ -586,7 +596,7 @@ private constructor(nonce: UUID, rate: Int, fast: Boolean, registration: String?
         private fun inputSession(
             address: String,
             nonce: UUID,
-            target: Int,
+            target: Int?,
             forwardZero: Boolean,
             live: Boolean,
             zeroOnly: Boolean,
@@ -606,13 +616,10 @@ private constructor(nonce: UUID, rate: Int, fast: Boolean, registration: String?
             )
                 throw SecurityException()
             require(
-                !(target != 2587 &&
-                    target != 928 &&
-                    target != 464 &&
-                    target != 800 &&
-                    target != 752 &&
-                    target != 768 &&
-                    !(phoneTiming != null && target >= 64 && target <= 800))
+                target == null ||
+                    target in setOf(928, 464, 800, 752, 768) ||
+                    (phoneTiming != null &&
+                        target in PhoneTiming.MIN_RESERVE..PhoneTiming.MAX_RESERVE),
             )
             val probe = HalPortProbe(nonce, 44100, false, address)
             probe.externalStopped = stopped
@@ -646,7 +653,7 @@ private constructor(nonce: UUID, rate: Int, fast: Boolean, registration: String?
                             JSONObject()
                                 .put("config", entry!!.configId)
                                 .put("input", entry!!.input)
-                                .put("phase", entry!!.phase!!.name)
+                                .put("phase", entry!!.phase!!.name),
                         )
                         document.put("streamLedger", values)
                         val next =
@@ -684,7 +691,7 @@ private constructor(nonce: UUID, rate: Int, fast: Boolean, registration: String?
                         val t = Thread(r, "HomePod-policy-input-close")
                         t.setDaemon(true)
                         t
-                    }
+                    },
                 )
             val startupTimeout =
                 watchdog.schedule(
@@ -705,11 +712,7 @@ private constructor(nonce: UUID, rate: Int, fast: Boolean, registration: String?
                                 }
                             } catch (ignored: IOException) {} finally {
                                 probe.stopRequested.set(true)
-                                // The bounded output writer observes the closed/full client pipe.
-                                // Keep the input
-                                // alive until its owner restores the reserve, then closes it in the
-                                // normal
-                                // finally.
+                                // 出力側でクライアントの切断を検知する。入力は待ち目標を戻した後に閉じる。
                             }
                         },
                         "HomePod-zero-client-death",
@@ -718,7 +721,7 @@ private constructor(nonce: UUID, rate: Int, fast: Boolean, registration: String?
                 stdinWatcher.start()
             }
             try {
-                val mix = probe.configure(4, true, true)
+                val mix = probe.configure(probe.tag.inputMix, true, true)
                 configs.add(
                     probe
                         .snapshot()!!
@@ -726,7 +729,7 @@ private constructor(nonce: UUID, rate: Int, fast: Boolean, registration: String?
                         .stream()
                         .filter({ c -> c!!.id === mix })
                         .findFirst()
-                        .orElseThrow()
+                        .orElseThrow(),
                 )
                 val deviceConfig = probe.configure(device, true, false)
                 configs.add(
@@ -736,7 +739,7 @@ private constructor(nonce: UUID, rate: Int, fast: Boolean, registration: String?
                         .stream()
                         .filter({ c -> c!!.id === deviceConfig })
                         .findFirst()
-                        .orElseThrow()
+                        .orElseThrow(),
                 )
                 val connected = probe.patch(deviceConfig, mix)
                 patch =
@@ -746,7 +749,7 @@ private constructor(nonce: UUID, rate: Int, fast: Boolean, registration: String?
                         List.of(mix),
                     )
                 report.put("stream", probe.open(mix, true, connected!!.minimumFrames))
-                report.put("targetFillFrames", target)
+                report.put("targetFillFrames", target ?: JSONObject.NULL)
                 afterOpen.run()
                 if (phoneTiming != null) {
                     latencyWindowAttempted = true
@@ -763,12 +766,12 @@ private constructor(nonce: UUID, rate: Int, fast: Boolean, registration: String?
                             !prepared!!.contains(
                                 "Owned latency window changed: 4096 -> " +
                                     phoneTiming.latencyWindowFrames() +
-                                    ";"
-                            ))
+                                    ";",
+                            )),
                     ) {
                         "Private phone preparation not confirmed"
                     }
-                } else if (target != 2587) {
+                } else if (target != null) {
                     tuneAttempted = true
                     val tuning =
                         HalPortProbe.changePolicyReserve(
@@ -831,7 +834,7 @@ private constructor(nonce: UUID, rate: Int, fast: Boolean, registration: String?
                         report.put("latencyWindowRestoreFailure", failure.javaClass.getSimpleName())
                     }
                 }
-                if (tuneAttempted) {
+                if (tuneAttempted && target != null) {
                     try {
                         report.put(
                             "restore",
@@ -857,10 +860,12 @@ private constructor(nonce: UUID, rate: Int, fast: Boolean, registration: String?
                                 current!!
                                     .patches!!
                                     .stream()
-                                    .noneMatch({ p ->
-                                        p!!.sources!!.contains(config!!.id) ||
-                                            p!!.sinks!!.contains(config!!.id)
-                                    })
+                                    .noneMatch(
+                                        { p ->
+                                            p!!.sources!!.contains(config!!.id) ||
+                                                p!!.sinks!!.contains(config!!.id)
+                                        },
+                                    )
                         )
                             probe.removeConfig(config!!.id)
                     }
@@ -933,43 +938,7 @@ private constructor(nonce: UUID, rate: Int, fast: Boolean, registration: String?
             }
         }
 
-        @JvmStatic
-        @Throws(Exception::class)
-        fun epoch(): String? {
-            val query =
-                ProcessBuilder("dumpsys", "--pid", "android.hardware.audio.core.IModule/r_submix")
-                    .start()
-            val pid =
-                String(
-                        query.getInputStream().readNBytes(128),
-                        StandardCharsets.US_ASCII,
-                    )
-                    .trim { it <= ' ' }
-            check(!(!query.waitFor(2, TimeUnit.SECONDS) || !pid.matches("[0-9]{1,7}".toRegex()))) {
-                "Module PID unavailable"
-            }
-            val proc = Path.of("/proc", pid)
-            if (
-                (TextCompatibility.split(
-                        HalPortProbe.readString(proc.resolve("cmdline"))!!,
-                        "\u0000",
-                    )[0] != "/vendor/bin/hw/audiohalservice.qti") ||
-                    !HalPortProbe.readString(proc.resolve("status"))!!.matches(
-                        "(?s).*\\nUid:\\s+1041\\s+1041\\s+1041\\s+1041\\s*\\n.*".toRegex()
-                    )
-            )
-                throw SecurityException("Unexpected module process")
-            val stat = HalPortProbe.readString(proc.resolve("stat"))
-            val fields =
-                TextCompatibility.split(
-                    stat!!.substring(stat!!.lastIndexOf(')') + 2),
-                    "\\s+",
-                )
-            check(!(fields.size < 20 || !fields[19].matches("[0-9]+".toRegex()))) {
-                "Module start time unavailable"
-            }
-            return pid + ":" + fields[19]
-        }
+        @JvmStatic @Throws(Exception::class) fun epoch(): String = AudioHalProcess.current().epoch
 
         @JvmStatic
         @Throws(Exception::class)
@@ -985,7 +954,7 @@ private constructor(nonce: UUID, rate: Int, fast: Boolean, registration: String?
                         p.getInt("id"),
                         p.optInt("deviceType", 0),
                         p.optString("address", ""),
-                    )
+                    ),
                 )
             }
             array = value.getJSONArray("configs")
@@ -996,7 +965,7 @@ private constructor(nonce: UUID, rate: Int, fast: Boolean, registration: String?
                         c.getInt("id"),
                         c.getInt("portId"),
                         c.optInt("handle", 0),
-                    )
+                    ),
                 )
             }
             array = value.getJSONArray("patches")
@@ -1007,7 +976,7 @@ private constructor(nonce: UUID, rate: Int, fast: Boolean, registration: String?
                         p.getInt("id"),
                         HalPortProbe.integers(p.getJSONArray("sources")),
                         HalPortProbe.integers(p.getJSONArray("sinks")),
-                    )
+                    ),
                 )
             }
             return OwnedHalResources.Snapshot(epoch, ports, configs, patches)
@@ -1077,47 +1046,31 @@ private constructor(nonce: UUID, rate: Int, fast: Boolean, registration: String?
             return String(Files.readAllBytes(path), StandardCharsets.UTF_8)
         }
 
-        @JvmStatic
-        @JvmOverloads
-        @Throws(Exception::class)
-        fun rootPreflight(requireBinaryPins: Boolean = true) {
+        internal fun rootPreflight(): AudioHalProcess {
             if (Process.myUid() != 0) throw SecurityException("Root-owned transport required")
-            if (requireBinaryPins) {
-                val pins =
-                    arrayOf<Array<String?>?>(
-                        arrayOf<String?>(
-                            "/vendor/lib64/libaudioserviceexampleimpl.so",
-                            "ef1bad7d1ae1d66a6ac6b39a009fba43e00031bb9a3316e435965d4e91564d61",
-                        ),
-                        arrayOf<String?>(
-                            "/vendor/lib64/libnbaio_mono.so",
-                            "c363ecab034babaa344163bc4aaf67dfe42945055c433e0640ba555b86d159aa",
-                        ),
-                    )
-                for (pin in pins) {
-                    val file = Path.of(pin!![0])
-                    if (
-                        Files.size(file) > 4194304 ||
-                            (HexFormat.of()
-                                .formatHex(
-                                    MessageDigest.getInstance("SHA-256")
-                                        .digest(Files.readAllBytes(file))
-                                ) != pin!![1])
-                    )
-                        throw SecurityException("Unsupported vendor build")
-                }
-            }
-            val query =
-                ProcessBuilder("dumpsys", "android.hardware.audio.core.IModule/r_submix").start()
-            val output = query.getInputStream().readNBytes(8193)
-            if (
-                !query.waitFor(2, TimeUnit.SECONDS) ||
-                    query.exitValue() != 0 ||
-                    output.size > 8192 ||
-                    (String(output, StandardCharsets.UTF_8).replace("\r", "").trim { it <= ' ' } !=
-                        "SubmixRoutes:\n <Empty>")
-            )
+            val process = AudioHalProcess.current()
+            val routes =
+                AudioServiceRecovery.run(List.of("dumpsys", AudioHalProcess.MODULE), 8192, 2)!!
+            if (!AudioHalProcess.routesEmpty(routes))
                 throw SecurityException("Existing submix route; no allocation allowed")
+            return process
+        }
+
+        internal fun policyTarget(operation: String, service: AudioHalService): Int? {
+            // 読み出し方法の試験と転送は端末既定値でも行える。目標値の変更試験では代替しない。
+            val target =
+                when (operation) {
+                    "policy-capture-fast" -> 928
+                    "policy-capture-minimum" -> 464
+                    "policy-capture-smaller" -> 800
+                    "policy-capture-poll",
+                    "policy-capture-half",
+                    "policy-forward" ->
+                        return if (VerifiedHalLayout.supports(service)) 800 else null
+                    else -> return null
+                }
+            if (VerifiedHalLayout.supports(service)) return target
+            throw SecurityException("Unsupported reserve experiment")
         }
 
         @JvmStatic
@@ -1129,7 +1082,7 @@ private constructor(nonce: UUID, rate: Int, fast: Boolean, registration: String?
                 println(
                     "{\"probeFailed\":true,\"errorType\":\"" +
                         failure.javaClass.getSimpleName() +
-                        "\"}"
+                        "\"}",
                 )
             }
         }
@@ -1137,10 +1090,10 @@ private constructor(nonce: UUID, rate: Int, fast: Boolean, registration: String?
         @JvmStatic
         @Throws(Exception::class)
         private fun runMain(args: Array<out String?>) {
-            HalPortProbe.rootPreflight()
+            val process = HalPortProbe.rootPreflight()
             if (args.size == 3 && args[0] == "export-audioserver") {
                 require(!(UUID.fromString(args[1]).toString() != args[1] || args[2] != "44100"))
-                val bytes = Files.readAllBytes(Path.of("/system/bin/audioserver"))
+                val bytes = Files.readAllBytes(Path.of(VerifiedHalLayout.SERVER))
                 if (bytes.size > 8388608) throw SecurityException("Unexpected server image size")
                 val sha =
                     HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
@@ -1161,7 +1114,7 @@ private constructor(nonce: UUID, rate: Int, fast: Boolean, registration: String?
                     JSONObject()
                         .put("bytes", bytes.size)
                         .put("sha256", sha)
-                        .put("readOnlyImage", output.toString())
+                        .put("readOnlyImage", output.toString()),
                 )
                 return
             }
@@ -1216,27 +1169,13 @@ private constructor(nonce: UUID, rate: Int, fast: Boolean, registration: String?
                         args[0] != "policy-input",
                         UUID.fromString(args[1]),
                         args[0]!!.startsWith("policy-capture") || args[0] == "policy-forward",
-                        if (args[0] == "policy-capture-fast") 928
-                        else if (args[0] == "policy-capture-minimum") 464
-                        else if (
-                            java.util.Set.of<String?>(
-                                    "policy-capture-smaller",
-                                    "policy-forward",
-                                    "policy-capture-poll",
-                                    "policy-capture-half",
-                                )
-                                .contains(args[0])
-                        )
-                            800
-                        else 2587,
+                        policyTarget(args[0]!!, process.service),
                         args[0] == "policy-forward",
                     )
                 println(report)
                 System.out.flush()
                 val direct = report.optJSONObject("directCapture")
-                // ActivityThread's platform helpers can outlive main. Exit only after confirmed
-                // cleanup,
-                // never while the stream owner might still hold a live or uncertain HAL allocation.
+                // 補助スレッドは main 後も残るため、所有リソースの解放を確認した場合だけ終了する。
                 if (
                     report.optBoolean("resourcesRestoredExactly") &&
                         (direct == null ||
@@ -1253,7 +1192,7 @@ private constructor(nonce: UUID, rate: Int, fast: Boolean, registration: String?
                 val proc =
                     Path.of(
                         "/proc",
-                        TextCompatibility.split(current!!, ":")[0],
+                        current.substringBefore(':'),
                     )
                 val fds: Long
                 val threads: Long
@@ -1270,7 +1209,7 @@ private constructor(nonce: UUID, rate: Int, fast: Boolean, registration: String?
                         .put("moduleEpoch", current)
                         .put("openFdCount", fds)
                         .put("threadCount", threads)
-                        .put("readOnly", true)
+                        .put("readOnly", true),
                 )
                 return
             }
@@ -1295,7 +1234,7 @@ private constructor(nonce: UUID, rate: Int, fast: Boolean, registration: String?
                             )
                                 matches.add(proc)
                         } catch (exited: Exception) {
-                            /* Unrelated process exited during inventory. */
+                            /* 列挙中に別のプロセスが終了した。 */
                         }
                     }
                 }
@@ -1323,9 +1262,11 @@ private constructor(nonce: UUID, rate: Int, fast: Boolean, registration: String?
                             current!!
                                 .ports!!
                                 .stream()
-                                .anyMatch({ p ->
-                                    p!!.address.equals(saved.optString("registeredAddress"))
-                                })
+                                .anyMatch(
+                                    { p ->
+                                        p!!.address.equals(saved.optString("registeredAddress"))
+                                    },
+                                )
                     )
                         throw SecurityException("Capture policy still owned")
                     val entries = saved.getJSONArray("streamLedger")
@@ -1375,7 +1316,7 @@ private constructor(nonce: UUID, rate: Int, fast: Boolean, registration: String?
                         args[0] == "recover" ||
                         args[0] == "configs" ||
                         args[0] == "configs-fast" ||
-                        scenario != null))
+                        scenario != null)),
             )
             val nonce = UUID.fromString(args[1])
             require(nonce.toString() == args[1])
@@ -1416,8 +1357,7 @@ private constructor(nonce: UUID, rate: Int, fast: Boolean, registration: String?
                 println("{\"oldModuleGone\":true,\"mutations\":0}")
                 return
             }
-            // Legacy journals cannot prove that an open reply was delivered. Never reuse them
-            // to infer an empty stream list (the original open-only failure did exactly that).
+            // 旧形式の記録ではオープン応答の受信を証明できず、ストリームが空と判断できない。
             check(!(args[0] == "recover" && !saved.has("streamLedger"))) {
                 "Legacy journal has unknown stream state; automatic cleanup refused"
             }
@@ -1431,7 +1371,7 @@ private constructor(nonce: UUID, rate: Int, fast: Boolean, registration: String?
                             e.getInt("config"),
                             e.getBoolean("input"),
                             StreamOpenLedger.Phase.valueOf(e.getString("phase")),
-                        )
+                        ),
                     )
                 }
             val document: JSONObject? = saved
@@ -1443,7 +1383,7 @@ private constructor(nonce: UUID, rate: Int, fast: Boolean, registration: String?
                             JSONObject()
                                 .put("config", e!!.configId)
                                 .put("input", e!!.input)
-                                .put("phase", e!!.phase!!.name)
+                                .put("phase", e!!.phase!!.name),
                         )
                         document!!.put("streamLedger", array)
                         val next =
@@ -1478,7 +1418,7 @@ private constructor(nonce: UUID, rate: Int, fast: Boolean, registration: String?
                         val t = Thread(r)
                         t.setDaemon(true)
                         t
-                    }
+                    },
                 )
             watchdog.schedule(
                 Runnable {
@@ -1502,8 +1442,8 @@ private constructor(nonce: UUID, rate: Int, fast: Boolean, registration: String?
                     created.put(output)
                     created.put(input)
                     if (args[0]!!.startsWith("configs") || scenario != null) {
-                        val outMix = probe.configure(3, false, true)
-                        val inMix = probe.configure(4, true, true)
+                        val outMix = probe.configure(probe.tag.outputMix, false, true)
+                        val inMix = probe.configure(probe.tag.inputMix, true, true)
                         val outDevice = probe.configure(output, false, false)
                         val inDevice = probe.configure(input, true, false)
                         val outPatch = probe.patch(outMix, outDevice)

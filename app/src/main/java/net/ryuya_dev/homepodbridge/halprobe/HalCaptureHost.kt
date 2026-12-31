@@ -5,18 +5,32 @@ import android.net.LocalSocket
 import android.net.LocalSocketAddress
 import android.net.LocalSocketAddress.Namespace
 import android.os.Looper
-import net.ryuya_dev.homepodbridge.compat.DexSymbols
-import net.ryuya_dev.homepodbridge.compat.compatibleMethod
 import java.io.DataOutputStream
 import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.function.BooleanSupplier
 import kotlin.jvm.JvmStatic
+import net.ryuya_dev.homepodbridge.compat.DexSymbols
+import net.ryuya_dev.homepodbridge.compat.compatibleMethod
 import org.json.JSONObject
 
-/* Root policy owner for a single authenticated app socket, including idle/resume lifetimes. */
+/** 認証済みのソケットごとに、待機・再開を含めて root 側でポリシーを管理する。 */
 object HalCaptureHost {
+    /** null は端末の既定値を維持し、変更も復元も行わないことを表す。 */
+    internal fun reserveTarget(mode: String, verified: Boolean): Int? {
+        if (!verified) {
+            if (mode.endsWith("-short") || mode.startsWith("test-target-"))
+                throw SecurityException("Unverified HAL layout")
+            return null
+        }
+        return when (mode) {
+            "test-target-752" -> 752
+            "test-target-768" -> 768
+            else -> 800
+        }
+    }
+
     @JvmStatic
     fun main(args: Array<String>) {
         val result = JSONObject()
@@ -35,9 +49,8 @@ object HalCaptureHost {
             )
                 throw SecurityException()
             val shortPeriod = args[1].endsWith("-short")
-            // 短縮ミキサー周期（メモリオフセット依存）のみベンダーバイナリ SHA-256 ピン留めを要求し、
-            // 純粋な AIDL V3/V4 FMQ 直接読み出し（Pixel 9 V4 等を含む）は正規 Binder 経路として許可する。
-            HalPortProbe.rootPreflight(requireBinaryPins = shortPeriod)
+            val process = HalPortProbe.rootPreflight()
+            val target = reserveTarget(args[1], VerifiedHalLayout.supports(process.service))
             state = ReadOnlyHalState()
             baseline = state.snapshot().toString()
             if (Looper.myLooper() == null) Looper.prepare()
@@ -46,7 +59,10 @@ object HalCaptureHost {
             val context: Context? =
                 activity.compatibleMethod("getSystemContext").invoke(thread) as Context?
             val bridgeUid =
-                context!!.getPackageManager().getApplicationInfo("net.ryuya_dev.homepodbridge", 0).uid
+                context!!
+                    .getPackageManager()
+                    .getApplicationInfo("net.ryuya_dev.homepodbridge", 0)
+                    .uid
             val selectedUid = context!!.getPackageManager().getApplicationInfo(args[2], 0).uid
             if (selectedUid == bridgeUid) throw SecurityException("Cannot capture Bridge itself")
             val scope = CaptureScope.parse(args[1], selectedUid, bridgeUid)
@@ -54,12 +70,6 @@ object HalCaptureHost {
             val timing: PhoneTiming? =
                 if (args.size == 5) PhoneTiming(args[3].toInt(), args[4].toInt())
                 else PhoneTiming.fastest()
-            val target: Int =
-                when (args[1]) {
-                    "test-target-752" -> 752
-                    "test-target-768" -> 768
-                    else -> 800
-                }
             LocalSocket().use { socket ->
                 socket.connect(LocalSocketAddress("hpb-live-" + args[0], Namespace.ABSTRACT))
                 if (socket.getPeerCredentials().getUid() != bridgeUid)
@@ -106,11 +116,11 @@ object HalCaptureHost {
                                 registration = policy.address
                                 val output = socket.getOutputStream()
                                 val ready = HalPortProbe.Ready {
-                                    val message = DataOutputStream(output)
-                                    message.writeInt(0x48505231)
-                                    message.writeUTF(args[0])
-                                    message.writeUTF(policy.address)
-                                    message.flush()
+                                    HalCaptureReady(
+                                            policy.address,
+                                            if (shortPeriod) timing!!.reserveFrames else target,
+                                        )
+                                        .write(DataOutputStream(output), args[0])
                                 }
                                 if (shortPeriod) {
                                     result.put(
@@ -205,7 +215,8 @@ object HalCaptureHost {
                             registration = registration,
                             captureEntered = captureEntered,
                             ownPortPresent = ownPort,
-                            ownedInputReleased = capture != null && capture.optBoolean("ownedInputReleased"),
+                            ownedInputReleased =
+                                capture != null && capture.optBoolean("ownedInputReleased"),
                         )
                     if (restored || ownedReleased) break
                     Thread.sleep(50)
@@ -234,8 +245,8 @@ object HalCaptureHost {
     /**
      * 自プロセスが確保した HAL リソースが完全に解放されたかを判定する。
      *
-     * キャプチャ入力セッション開始前（`RegisteredPolicy` / 短縮ミキサー周期準備段階）に失敗した場合、
-     * 自分の仮想出力ポートが HAL から消えていれば他アプリの再生状態変化に関わらず解放済みとみなす。
+     * キャプチャ入力セッション開始前（`RegisteredPolicy` / 短縮ミキサー周期準備段階）に失敗した場合、 自分の仮想出力ポートが HAL
+     * から消えていれば他アプリの再生状態変化に関わらず解放済みとみなす。
      */
     internal fun isOwnedCleanupConfirmed(
         allocations: Boolean,

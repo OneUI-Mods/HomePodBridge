@@ -3,7 +3,6 @@ package net.ryuya_dev.homepodbridge
 import android.content.Context
 import android.media.AudioManager
 import android.util.Base64
-import net.ryuya_dev.homepodbridge.halprobe.PolicyRegistration
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.PrintWriter
@@ -13,15 +12,34 @@ import java.util.concurrent.TimeUnit
 import kotlin.jvm.JvmStatic
 import kotlin.jvm.Synchronized
 import kotlin.math.min
+import net.ryuya_dev.homepodbridge.halprobe.PolicyRegistration
+import net.ryuya_dev.homepodbridge.halprobe.VerifiedHalLayout
 
-/* Explicit, read-only inspection of a fixed set of public HAL implementation binaries. */
+/** 公開された HAL 実装の固定候補を読み取り専用で調べる。 */
 object HalInspection {
-    private val FILES: Array<String?>? =
-        arrayOf<String?>(
-            "/vendor/lib64/libaudioserviceexampleimpl.so",
-            "/vendor/lib64/libnbaio_mono.so",
-            "/vendor/lib64/hw/audio.r_submix.default.so",
+    private const val SUBMIX = "/vendor/lib64/hw/audio.r_submix.default.so"
+    private const val SAMSUNG_MODULE = "/vendor/lib64/hw/libsecaudiohal_aidl.so"
+
+    // 既存の診断番号を維持する。候補は画像取得専用で、メモリ操作には流用しない。
+    private val files =
+        listOf(
+            listOf(VerifiedHalLayout.MODULE, SAMSUNG_MODULE, SUBMIX),
+            listOf(VerifiedHalLayout.PIPE),
+            listOf(SUBMIX),
         )
+
+    internal fun readImage(index: Int, readElf: (String) -> ByteArray): Pair<String, ByteArray> {
+        val candidates = files[index]
+        for (path in candidates) {
+            try {
+                return path to readElf(path)
+            } catch (error: IOException) {
+                if (path == candidates.last()) throw error
+            }
+        }
+        throw IOException("No HAL image")
+    }
+
     private val MAX_BYTES: Int = 16 * 1024 * 1024
     private var status: String = "Not requested"
     private var image: ByteArray? = null
@@ -149,15 +167,15 @@ object HalInspection {
     @JvmStatic
     @Synchronized
     fun request(index: Int) {
-        if (HalInspection.running || index < 0 || index >= HalInspection.FILES!!.size) return
+        if (HalInspection.running || index !in files.indices) return
         HalInspection.running = true
         HalInspection.selected = index
         HalInspection.image = null
-        HalInspection.status = "Inspecting " + HalInspection.FILES[index]
+        HalInspection.status = "Inspecting " + files[index].first()
         Thread(
                 Runnable {
                     try {
-                        val bytes = HalInspection.read(HalInspection.FILES[index])
+                        val (path, bytes) = readImage(index, ::read)
                         val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
                         val hex = StringBuilder()
                         for (value in digest) hex.append(
@@ -166,7 +184,12 @@ object HalInspection {
                         synchronized(HalInspection::class.java) {
                             HalInspection.image = bytes
                             HalInspection.status =
-                                "Read-only ELF bytes=" + bytes!!.size + " sha256=" + hex
+                                "Read-only ELF bytes=" +
+                                    bytes.size +
+                                    " sha256=" +
+                                    hex +
+                                    " file=" +
+                                    path
                         }
                     } catch (error: Exception) {
                         synchronized(HalInspection::class.java) {
@@ -200,7 +223,7 @@ object HalInspection {
 
     @JvmStatic
     @Throws(IOException::class, InterruptedException::class)
-    private fun read(file: String?): ByteArray? {
+    private fun read(file: String): ByteArray {
         val result = readCommand("exec cat " + file)
         if (
             result!!.size < 64 ||
@@ -234,8 +257,7 @@ object HalInspection {
                                     throw IOException("Image too large")
                                 bytes.write(block, 0, count)
                             } else Thread.sleep(5)
-                            // Drain only; diagnostics never include root prompts or arbitrary
-                            // stderr contents.
+                            // 標準エラーを読み捨て、権限要求などの内容を診断結果に含めない。
                             while (errors.available() > 0) errors.read(
                                 block,
                                 0,

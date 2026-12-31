@@ -2,9 +2,6 @@ package net.ryuya_dev.homepodbridge.halprobe
 
 import android.content.Context
 import android.os.Looper
-import net.ryuya_dev.homepodbridge.TextCompatibility
-import net.ryuya_dev.homepodbridge.compat.DexSymbols
-import net.ryuya_dev.homepodbridge.compat.compatibleMethod
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.nio.charset.StandardCharsets
@@ -12,9 +9,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.PosixFilePermissions
-import java.security.MessageDigest
 import java.util.ArrayList
-import java.util.HexFormat
 import java.util.List
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
@@ -24,11 +19,13 @@ import kotlin.concurrent.Volatile
 import kotlin.jvm.JvmOverloads
 import kotlin.jvm.JvmStatic
 import kotlin.jvm.Synchronized
+import net.ryuya_dev.homepodbridge.AudioServiceRecovery
+import net.ryuya_dev.homepodbridge.TextCompatibility
+import net.ryuya_dev.homepodbridge.compat.DexSymbols
+import net.ryuya_dev.homepodbridge.compat.compatibleMethod
 import org.json.JSONObject
 
-/*
- * Root-owned virtual-route preparation and zero-only diagnostics; no instruction bytes are patched.
- */
+/** root が所有する仮想経路の準備と無音診断だけを行う。命令列は変更しない。 */
 class HalPeriodExperiment
 @JvmOverloads
 constructor(address: String?, mixer: Boolean, timing: PhoneTiming = PhoneTiming.fastest()) :
@@ -50,6 +47,9 @@ constructor(address: String?, mixer: Boolean, timing: PhoneTiming = PhoneTiming.
     @Volatile private var accepted: Int = 0
 
     init {
+        val module = AudioHalProcess.current()
+        VerifiedHalLayout.requireVerified(module)
+        VerifiedHalLayout.requirePeriodPorts(MixPortIds.read(ReadOnlyHalState()))
         val apk = System.getenv("CLASSPATH")
         if (apk == null || !apk.matches("/data/app/[A-Za-z0-9_=/+.~-]+/base\\.apk".toRegex()))
             throw SecurityException("Installed helper required")
@@ -71,16 +71,6 @@ constructor(address: String?, mixer: Boolean, timing: PhoneTiming = PhoneTiming.
                 bytes!![3] != 'F'.code.toByte()
         )
             throw SecurityException("Invalid packaged executable")
-        if (mixer) {
-            val library = Files.readAllBytes(Path.of("/system/bin/audioserver"))
-            if (
-                library.size > 4194304 ||
-                    (HexFormat.of()
-                        .formatHex(MessageDigest.getInstance("SHA-256").digest(library)) !=
-                        "78d47cf72768eff61e5e47ad96c5cd10e6779b97301cf01c135bccda05c9e201")
-            )
-                throw SecurityException("Unsupported mixer build")
-        }
         directory =
             Files.createTempDirectory(
                 Path.of("/data/local/tmp"),
@@ -92,20 +82,23 @@ constructor(address: String?, mixer: Boolean, timing: PhoneTiming = PhoneTiming.
         try {
             Files.write(executable, bytes, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
             Files.setPosixFilePermissions(executable, PosixFilePermissions.fromString("rwx------"))
-            val query =
-                ProcessBuilder(
-                        "dumpsys",
-                        "--pid",
-                        if (mixer) "media.audio_flinger"
-                        else ReadOnlyHalState.DESCRIPTOR + "/r_submix",
-                    )
-                    .start()
             val pid =
-                String(query.getInputStream().readNBytes(128), StandardCharsets.US_ASCII).trim {
-                    it <= ' '
-                }
-            if (!query.waitFor(2, TimeUnit.SECONDS) || !pid.matches("[1-9][0-9]{0,6}".toRegex()))
-                throw SecurityException()
+                if (mixer) {
+                    val server =
+                        AudioServiceRecovery.run(
+                                List.of("dumpsys", "--pid", "media.audio_flinger"),
+                                128,
+                                2,
+                            )!!
+                            .trim()
+                    if (
+                        !server.matches(Regex("[1-9][0-9]{0,6}")) ||
+                            Files.readSymbolicLink(Path.of("/proc", server, "exe")).toString() !=
+                                VerifiedHalLayout.SERVER
+                    )
+                        throw SecurityException("Unexpected audio server")
+                    server
+                } else module.pid
             var base: String? = null
 
             for (line in Files.readAllLines(Path.of("/proc", pid, "maps"))) {
@@ -118,8 +111,7 @@ constructor(address: String?, mixer: Boolean, timing: PhoneTiming = PhoneTiming.
                     fields.size == 6 &&
                         fields[2] == "00000000" &&
                         fields[5] ==
-                            if (mixer) "/system/bin/audioserver"
-                            else "/vendor/lib64/libaudioserviceexampleimpl.so"
+                            if (mixer) VerifiedHalLayout.SERVER else VerifiedHalLayout.MODULE
                 ) {
                     if (base != null) throw SecurityException("Ambiguous module")
                     base = TextCompatibility.split(fields[0], "-")[0]
@@ -134,7 +126,7 @@ constructor(address: String?, mixer: Boolean, timing: PhoneTiming = PhoneTiming.
                             base,
                             if (mixer) "mixer" else "hal",
                             timing.periodMs.toString(),
-                        )
+                        ),
                     )
                     .redirectErrorStream(true)
                     .start()
@@ -153,7 +145,7 @@ constructor(address: String?, mixer: Boolean, timing: PhoneTiming = PhoneTiming.
                                 InputStreamReader(
                                     process.getInputStream(),
                                     StandardCharsets.US_ASCII,
-                                )
+                                ),
                             )
                             .use { reader ->
                                 var line: String? = null
@@ -193,7 +185,7 @@ constructor(address: String?, mixer: Boolean, timing: PhoneTiming = PhoneTiming.
                                             .getOutputStream()
                                             .write(
                                                 ((if (allow) "A " else "P ") + sequence + "\n")
-                                                    .toByteArray(StandardCharsets.US_ASCII)
+                                                    .toByteArray(StandardCharsets.US_ASCII),
                                             )
                                         process.getOutputStream().flush()
                                     }
@@ -258,7 +250,7 @@ constructor(address: String?, mixer: Boolean, timing: PhoneTiming = PhoneTiming.
                         p.getInt("id"),
                         p.optInt("deviceType"),
                         p.optString("address"),
-                    )
+                    ),
                 )
             }
             for (i in 0 until rawConfigs.length()) {
@@ -271,7 +263,7 @@ constructor(address: String?, mixer: Boolean, timing: PhoneTiming = PhoneTiming.
                         c.getBoolean("stereo"),
                         c.getBoolean("pcm16"),
                         c.optInt("handle"),
-                    )
+                    ),
                 )
             }
             return PeriodRouteGuard.allows(ports, configs, address, id, port)
@@ -378,7 +370,7 @@ constructor(address: String?, mixer: Boolean, timing: PhoneTiming = PhoneTiming.
             capture: Boolean = false,
             timing: PhoneTiming = PhoneTiming.fastest(),
         ): JSONObject? {
-            HalPortProbe.rootPreflight()
+            VerifiedHalLayout.requireVerified(HalPortProbe.rootPreflight())
             val state = ReadOnlyHalState()
             val baseline = state.snapshot().toString()
             if (Looper.myLooper() == null) Looper.prepare()

@@ -1,9 +1,6 @@
 package net.ryuya_dev.homepodbridge
 
 import android.os.Process
-import net.ryuya_dev.homepodbridge.halprobe.PhonePreparation
-import net.ryuya_dev.homepodbridge.halprobe.PhoneTiming
-import net.ryuya_dev.homepodbridge.halprobe.PolicyRegistration
 import java.io.IOException
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
@@ -11,23 +8,40 @@ import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
-import java.security.MessageDigest
 import java.util.ArrayList
 import java.util.HashSet
-import java.util.concurrent.TimeUnit
 import java.util.function.Supplier
 import java.util.regex.Pattern
 import kotlin.jvm.JvmRecord
 import kotlin.jvm.JvmStatic
+import net.ryuya_dev.homepodbridge.halprobe.AudioHalProcess
+import net.ryuya_dev.homepodbridge.halprobe.PhonePreparation
+import net.ryuya_dev.homepodbridge.halprobe.PhoneTiming
+import net.ryuya_dev.homepodbridge.halprobe.PolicyRegistration
+import net.ryuya_dev.homepodbridge.halprobe.ReadOnlyHalState
+import net.ryuya_dev.homepodbridge.halprobe.VerifiedHalLayout
 
-/* Exact-build read-only inspection; optional bounded quiescence check never writes memory. */
+/** ルートの読み取りは AIDL でも行える。メモリの参照・変更には検証済みの構成が必要。 */
 object HalRootProbe {
-    private const val MODULE: String = "/vendor/lib64/libaudioserviceexampleimpl.so"
-    private const val PIPE: String = "/vendor/lib64/libnbaio_mono.so"
-    private const val MODULE_SHA: String =
-        "ef1bad7d1ae1d66a6ac6b39a009fba43e00031bb9a3316e435965d4e91564d61"
-    private const val PIPE_SHA: String =
-        "c363ecab034babaa344163bc4aaf67dfe42945055c433e0640ba555b86d159aa"
+    private fun inspectAidl(registration: String, process: AudioHalProcess) {
+        val state = ReadOnlyHalState()
+        val ports = state.snapshot()!!.getJSONArray("ports")
+        var matches = 0
+        for (index in 0 until ports.length()) {
+            val port = ports.getJSONObject(index)
+            if (
+                registration != "none" &&
+                    port.optInt("deviceType") == 143 &&
+                    port.optString("address") == registration
+            )
+                matches++
+        }
+        if (matches > 1 || AudioHalProcess.current() != process)
+            throw SecurityException("Unstable module inventory")
+        println(
+            "Read-only AIDL v${state.aidlVersion} ports=${ports.length()} ownedOutput=${matches == 1} writeAttempts=0",
+        )
+    }
 
     @JvmStatic
     fun main(args: Array<String>) {
@@ -62,30 +76,17 @@ object HalRootProbe {
                     !(args[0] == "none" || PolicyRegistration.isValid(args[0]))
             )
                 throw IOException("Invalid probe context")
-            HalRootProbe.verify(HalRootProbe.MODULE, HalRootProbe.MODULE_SHA)
-            HalRootProbe.verify(HalRootProbe.PIPE, HalRootProbe.PIPE_SHA)
-            val query =
-                ProcessBuilder("dumpsys", "--pid", "android.hardware.audio.core.IModule/r_submix")
-                    .start()
-            val pid =
-                String(query.getInputStream().readNBytes(128), StandardCharsets.US_ASCII).trim {
-                    it <= ' '
-                }
-            if (!query.waitFor(2, TimeUnit.SECONDS) || !pid.matches("[0-9]{1,7}".toRegex()))
-                throw IOException("Missing submix service")
+            val process = AudioHalProcess.current()
+            if (!VerifiedHalLayout.supports(process.service)) {
+                if (args.size == 1) inspectAidl(args[0], process)
+                else println("Unverified HAL layout; writeAttempts=0")
+                return
+            }
+            val pid = process.pid
             val proc = Path.of("/proc", pid)
-            val status = String(Files.readAllBytes(proc.resolve("status")), StandardCharsets.UTF_8)
-            if (!status.matches("(?s).*\\nUid:\\s+1041\\s+1041\\s+1041\\s+1041\\s*\\n.*".toRegex()))
-                throw IOException("Unexpected service identity")
-            if (status.contains("State:\tT") || status.contains("State:\tt"))
-                throw IOException("Service already stopped")
-            val command =
-                String(Files.readAllBytes(proc.resolve("cmdline")), StandardCharsets.UTF_8)
-            if (!TextCompatibility.split(command, "\u0000")[0].endsWith("audiohalservice.qti"))
-                throw IOException("Unexpected service executable")
             HalRootProbe.Memory(proc).use { memory ->
-                val base = memory.base(HalRootProbe.MODULE)
-                val pipeBase = memory.base(HalRootProbe.PIPE)
+                val base = memory.base(VerifiedHalLayout.MODULE)
+                val pipeBase = memory.base(VerifiedHalLayout.PIPE)
                 val before = memory.read(base + 0x1b4730, 24)
                 val count = HalRootProbe.number(before, 16)
                 if (count < 0 || count > 16) throw IOException("Unrecognized route count")
@@ -95,7 +96,7 @@ object HalRootProbe {
                             count +
                             " mappedRegions=" +
                             memory.maps.size +
-                            "; no owned registration; no route objects inspected")
+                            "; no owned registration; no route objects inspected"),
                     )
                     return
                 }
@@ -143,7 +144,7 @@ object HalRootProbe {
                     if (
                         !entry.contentEquals(memory.read(node, 80)) ||
                             HalRootProbe.pointer(
-                                HalRootProbe.number(memory.read(route + 0x80, 8), 0)
+                                HalRootProbe.number(memory.read(route + 0x80, 8), 0),
                             ) != sink
                     )
                         throw IOException("Owned route changed during observation")
@@ -174,6 +175,8 @@ object HalRootProbe {
                             !apk.matches("/data/app/[A-Za-z0-9_=/+.~-]+/base\\.apk".toRegex())
                     )
                         throw IOException("Invalid native helper path")
+                    if (AudioHalProcess.current() != process)
+                        throw SecurityException("Module changed before operation")
                     System.load(apk + "!/lib/arm64-v8a/libhomepod_hal.so")
                     val preparation = PhonePreparation.parse(args[1])
                     if (preparation != null) {
@@ -190,7 +193,7 @@ object HalRootProbe {
                             !reserve!!.contains(
                                 "Owned reserve changed: 2587 -> " +
                                     preparation.timing!!.reserveFrames +
-                                    ";"
+                                    ";",
                             )
                         )
                             return
@@ -207,7 +210,7 @@ object HalRootProbe {
                             !window!!.contains(
                                 ("Owned latency window changed: 4096 -> " +
                                     preparation.timing!!.latencyWindowFrames() +
-                                    ";")
+                                    ";"),
                             )
                         )
                             println(
@@ -217,7 +220,7 @@ object HalRootProbe {
                                     pipeBase,
                                     args[0],
                                     preparation.rollbackOperation(),
-                                )
+                                ),
                             )
                         return
                     }
@@ -244,7 +247,7 @@ object HalRootProbe {
                             .indexOf(args[1])
                     if (operation < 0) operation = HalRootProbe.manualOperation(args[1])
                     println(
-                        HalRootProbe.freezeCheck(pid.toInt(), base, pipeBase, args[0], operation)
+                        HalRootProbe.freezeCheck(pid.toInt(), base, pipeBase, args[0], operation),
                     )
                 }
             }
@@ -253,7 +256,7 @@ object HalRootProbe {
                 ("Read-only route probe unavailable: " +
                     error.javaClass.getSimpleName() +
                     ": " +
-                    error.message)
+                    error.message),
             )
         }
     }
@@ -273,19 +276,6 @@ object HalRootProbe {
         var supported: Boolean = false
         for (ms in 1..21) if (PhoneTiming(ms, 96).latencyWindowFrames() == number) supported = true
         return if (supported) (if (kind.startsWith("restore")) 40000 else 30000) + number else -1
-    }
-
-    @JvmStatic
-    @Throws(Exception::class)
-    private fun verify(file: String?, expected: String?) {
-        if (Files.size(Path.of(file)) > 4 * 1024 * 1024)
-            throw IOException("Unexpected library size")
-        val bytes = Files.readAllBytes(Path.of(file))
-        if (bytes.size > 4 * 1024 * 1024) throw IOException("Unexpected library size")
-        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
-        val hex = StringBuilder()
-        for (value in digest) hex.append(String.format("%02x", value.toInt() and 255))
-        if (hex.toString() != expected) throw IOException("Unsupported HAL build")
     }
 
     @JvmStatic
@@ -334,7 +324,7 @@ object HalRootProbe {
                         fields[1].startsWith("r"),
                         fields[2].toLong(16),
                         if (fields.size == 6) fields[5] else "",
-                    )
+                    ),
                 )
             }
             file = RandomAccessFile(proc.resolve("mem").toFile(), "r")

@@ -6,8 +6,6 @@ import android.net.LocalSocket
 import android.system.Os
 import android.system.OsConstants
 import android.system.StructPollfd
-import net.ryuya_dev.homepodbridge.halprobe.PhoneTiming
-import net.ryuya_dev.homepodbridge.halprobe.PolicyRegistration
 import java.io.BufferedReader
 import java.io.ByteArrayInputStream
 import java.io.DataInputStream
@@ -27,9 +25,14 @@ import java.util.function.LongSupplier
 import kotlin.concurrent.Volatile
 import kotlin.jvm.JvmField
 import kotlin.jvm.JvmOverloads
+import net.ryuya_dev.homepodbridge.halprobe.AudioHalProcess
+import net.ryuya_dev.homepodbridge.halprobe.HalCaptureReady
+import net.ryuya_dev.homepodbridge.halprobe.PhoneTiming
+import net.ryuya_dev.homepodbridge.halprobe.ReadOnlyHalState
+import net.ryuya_dev.homepodbridge.halprobe.VerifiedHalLayout
 import org.json.JSONObject
 
-/* App side of a root-owned playback policy. LocalSocket close is immediate and cancels capture. */
+/** root 所有の再生ポリシーと通信する。ソケットを閉じると取り込みを中断する。 */
 class RootHalInput
 private constructor(
     context: Context,
@@ -50,13 +53,14 @@ private constructor(
         }
     }
 
-    @JvmField val nonce: String? = UUID.randomUUID().toString()
+    @JvmField val nonce: String = UUID.randomUUID().toString()
     private var process: Process? = null
     private var socket: LocalSocket? = null
     private var data: InputStream? = null
     private val finished: CountDownLatch = CountDownLatch(1)
     @Volatile private var result: JSONObject? = null
     @JvmField var registration: String? = null
+    val reserveFrames: Int?
 
     @JvmOverloads
     constructor(
@@ -94,7 +98,7 @@ private constructor(
                     ((testTarget != 752 && testTarget != 768) || !zero || whole || pulse)
             )
                 throw SecurityException(
-                    "Only fixed self-UID zero tests may change the candidate reserve"
+                    "Only fixed self-UID zero tests may change the candidate reserve",
                 )
             if (
                 BridgeState.connected ||
@@ -143,7 +147,7 @@ private constructor(
                                         InputStreamReader(
                                             process!!.getInputStream(),
                                             StandardCharsets.UTF_8,
-                                        )
+                                        ),
                                     )
                                     .use { input ->
                                         var line: String? = null
@@ -159,7 +163,7 @@ private constructor(
                                                 .use { output ->
                                                     output.write(
                                                         ("nonce=" + nonce + "\n" + line)
-                                                            .toByteArray(StandardCharsets.UTF_8)
+                                                            .toByteArray(StandardCharsets.UTF_8),
                                                     )
                                                 }
                                         }
@@ -189,11 +193,9 @@ private constructor(
                 if (socket!!.getPeerCredentials().getUid() != 0)
                     throw SecurityException("Root host required")
                 val input = DataInputStream(socket!!.getInputStream())
-                if (input.readInt() != 0x48505231 || input.readUTF() != nonce)
-                    throw SecurityException("Capture handshake mismatch")
-                registration = input.readUTF()
-                if (!PolicyRegistration.isValid(registration))
-                    throw SecurityException()
+                val ready = HalCaptureReady.read(input, nonce, testTarget, timing)
+                registration = ready.registration
+                reserveFrames = ready.reserveFrames
                 val header = ByteArray(24)
                 input.readFully(header)
                 val payload = ByteBuffer.wrap(header).getInt(4)
@@ -201,8 +203,7 @@ private constructor(
                 val first = ByteArray(24 + payload)
                 System.arraycopy(header, 0, first, 0, header.size)
                 input.readFully(first, 24, payload)
-                // Decode it before accepting the backend. The first record may represent idle
-                // silence.
+                // 待機中の無音も含め、最初のレコードを復号できることを確認する。
                 PcmPipe(
                         Channels.newChannel(ByteArrayInputStream(first)),
                         true,
@@ -220,7 +221,8 @@ private constructor(
         } catch (unavailable: Throwable) {
             close()
             // ホストがソケット接続前（su 拒否・起動失敗など）に終了しており HAL 未操作であれば安全にフォールバック可能
-            val safe = awaitCleanup(5000) || (!hostConnected && result == null && process?.isAlive != true)
+            val safe =
+                awaitCleanup(5000) || (!hostConnected && result == null && process?.isAlive != true)
             throw RootHalInput.StartupException(unavailable, safe)
         }
     }
@@ -253,26 +255,21 @@ private constructor(
     }
 
     companion object {
-        private const val AIDL_R_SUBMIX_DESCRIPTOR = "android.hardware.audio.core.IModule"
-        private const val AIDL_R_SUBMIX_SERVICE = "$AIDL_R_SUBMIX_DESCRIPTOR/r_submix"
-        private const val PINNED_AUDIOSERVER_SHA256 =
-            "78d47cf72768eff61e5e47ad96c5cd10e6779b97301cf01c135bccda05c9e201"
         @Volatile private var cachedDedicatedHalAvailable: Boolean? = null
         @Volatile private var cachedShortMixerPeriodAvailable: Boolean? = null
 
-        /**
-         * 端末が専用 HAL 経路の対応対象（AIDL `IModule/r_submix` V3/V4 + 既知公式ハッシュ）を搭載しているかを軽量判定する。
-         * HIDL Audio HAL 端末（arrows 等）では即座に false を返し、Pixel 9 (V4) や Galaxy (V3) では true を返す。
-         */
+        /** 通常の専用経路は、AIDL のバージョンと公式インターフェースハッシュで判定する。 */
         @JvmStatic
         fun isDedicatedHalAvailable(): Boolean {
-            cachedDedicatedHalAvailable?.let { return it }
+            cachedDedicatedHalAvailable?.let {
+                return it
+            }
             val detected =
                 try {
                     val manager = Class.forName("android.os.ServiceManager")
                     val checkService = manager.getMethod("checkService", String::class.java)
                     val binder =
-                        checkService.invoke(null, AIDL_R_SUBMIX_SERVICE) as? android.os.IBinder
+                        checkService.invoke(null, AudioHalProcess.MODULE) as? android.os.IBinder
                     if (binder == null) {
                         false
                     } else {
@@ -286,35 +283,13 @@ private constructor(
             return detected
         }
 
-        /**
-         * 短縮ミキサー周期（バイナリ固定オフセット依存）が現在の端末ビルドでサポートされているかを事前判定する。
-         * 非対応ビルド（Pixel 9 V4 等）では不要な初回起動失敗・リトライ遅延を省き、直接通常の専用 HAL FMQ 経路へ進む。
-         */
+        /** 読めない構成では短縮を見送り、通常の専用経路を選ぶ。実行時にも root 側で再検証する。 */
         @JvmStatic
         fun isShortMixerPeriodAvailable(): Boolean {
-            cachedShortMixerPeriodAvailable?.let { return it }
-            val supported =
-                try {
-                    val file = File("/system/bin/audioserver")
-                    if (!file.canRead() || file.length() <= 0L || file.length() > 4194304L) {
-                        // 読み取り権限がない場合のみ従来の実行時フォールバックに委ねる
-                        true
-                    } else {
-                        val digest = java.security.MessageDigest.getInstance("SHA-256")
-                        file.inputStream().use { input ->
-                            val buf = ByteArray(16384)
-                            while (true) {
-                                val read = input.read(buf)
-                                if (read <= 0) break
-                                digest.update(buf, 0, read)
-                            }
-                        }
-                        val hex = digest.digest().joinToString("") { "%02x".format(it) }
-                        hex == PINNED_AUDIOSERVER_SHA256
-                    }
-                } catch (_: Throwable) {
-                    true
-                }
+            cachedShortMixerPeriodAvailable?.let {
+                return it
+            }
+            val supported = VerifiedHalLayout.matchesFiles()
             cachedShortMixerPeriodAvailable = supported
             return supported
         }
@@ -322,7 +297,7 @@ private constructor(
         private fun checkAidlCompatibility(binder: android.os.IBinder): Boolean {
             val version = transactReadInt(binder, 16777215) ?: return true
             val hash = transactReadString(binder, 16777214) ?: return true
-            return net.ryuya_dev.homepodbridge.halprobe.ReadOnlyHalState.isSupportedVersionHash(
+            return ReadOnlyHalState.isSupportedVersionHash(
                 version,
                 hash,
             )
@@ -332,7 +307,7 @@ private constructor(
             val input = android.os.Parcel.obtain()
             val reply = android.os.Parcel.obtain()
             return try {
-                input.writeInterfaceToken(AIDL_R_SUBMIX_DESCRIPTOR)
+                input.writeInterfaceToken(ReadOnlyHalState.DESCRIPTOR)
                 if (!binder.transact(code, input, reply, 0)) null
                 else {
                     reply.readException()
@@ -350,7 +325,7 @@ private constructor(
             val input = android.os.Parcel.obtain()
             val reply = android.os.Parcel.obtain()
             return try {
-                input.writeInterfaceToken(AIDL_R_SUBMIX_DESCRIPTOR)
+                input.writeInterfaceToken(ReadOnlyHalState.DESCRIPTOR)
                 if (!binder.transact(code, input, reply, 0)) null
                 else {
                     reply.readException()

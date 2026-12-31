@@ -7,15 +7,15 @@ import android.media.AudioManager
 import android.os.HandlerThread
 import android.os.Looper
 import android.os.Process
+import java.util.UUID
+import kotlin.jvm.JvmStatic
 import net.ryuya_dev.homepodbridge.compat.DexSymbols
 import net.ryuya_dev.homepodbridge.compat.compatibleMethod
 import net.ryuya_dev.homepodbridge.compat.compatibleName
-import java.util.UUID
-import kotlin.jvm.JvmStatic
 import org.json.JSONArray
 import org.json.JSONObject
 
-/* Root self-UID policy only; optional source contains fixed zeros. No AudioRecord construction. */
+/** root 自身の UID だけを対象にする。音源は無音に限定し、AudioRecord を作成しない。 */
 object PolicyInputProbe {
     @JvmStatic
     @Throws(Exception::class)
@@ -23,7 +23,7 @@ object PolicyInputProbe {
         routeOnly: Boolean,
         nonce: UUID?,
         directCapture: Boolean,
-        target: Int,
+        target: Int?,
         forwardZero: Boolean,
     ): JSONObject {
         val state = ReadOnlyHalState()

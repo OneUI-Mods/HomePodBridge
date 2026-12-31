@@ -2,8 +2,6 @@ package net.ryuya_dev.homepodbridge.halprobe
 
 import android.content.Context
 import android.os.Looper
-import net.ryuya_dev.homepodbridge.compat.DexSymbols
-import net.ryuya_dev.homepodbridge.compat.compatibleMethod
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
@@ -13,28 +11,24 @@ import java.security.MessageDigest
 import java.util.HexFormat
 import java.util.concurrent.TimeUnit
 import kotlin.jvm.JvmStatic
+import net.ryuya_dev.homepodbridge.compat.DexSymbols
+import net.ryuya_dev.homepodbridge.compat.compatibleMethod
 import org.json.JSONArray
 import org.json.JSONObject
 
-/* Root self-UID virtual output only, before any playback track exists; no PCM or network. */
+/** 再生開始前の root 自身の仮想出力だけを調べる。PCM やネットワークは使用しない。 */
 object OutputPeriodProbe {
     @JvmStatic
     @Throws(Exception::class)
     fun run(): JSONObject? {
-        HalPortProbe.rootPreflight()
-        OutputPeriodProbe.pin(
-            "/system/lib64/libaudiobase.so",
-            "73ee495af55db5beb3852923c0b9cdf74d5a9667639b9cc87eda34e1b646786f",
-        )
-        OutputPeriodProbe.pin(
-            "/system/lib64/libutils.so",
-            "e1eb96ad194e2b2191c3a2a11d7f2d876fd57b30583d9fdaee1da001ba5b5e23",
-        )
+        VerifiedHalLayout.requireVerified(HalPortProbe.rootPreflight())
+        VerifiedHalLayout.requireOutputAbi()
+        val state = ReadOnlyHalState()
+        VerifiedHalLayout.requirePeriodPorts(MixPortIds.read(state))
         val apk = System.getenv("CLASSPATH")
         if (apk == null || !apk.matches("/data/app/[A-Za-z0-9_=/+.~-]+/base\\.apk".toRegex()))
             throw SecurityException("Installed helper required")
         System.load(apk + "!/lib/arm64-v8a/libhomepod_hal.so")
-        val state = ReadOnlyHalState()
         val baseline = state.snapshot().toString()
         val result = JSONObject().put("playbackCreated", false).put("networkStarted", false)
         if (Looper.myLooper() == null) Looper.prepare()
@@ -127,23 +121,8 @@ object OutputPeriodProbe {
 
     @JvmStatic
     @Throws(Exception::class)
-    private fun pin(file: String?, expected: String?) {
-        val path = Path.of(file)
-        if (
-            Files.size(path) > 4194304 ||
-                (HexFormat.of()
-                    .formatHex(
-                        MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(path))
-                    ) != expected)
-        )
-            throw SecurityException("Unsupported platform ABI")
-    }
-
-    @JvmStatic
-    @Throws(Exception::class)
     private fun executableProbe(io: Int): LongArray {
-        // Provisioned only by command-line development tooling; never accepts a caller path or
-        // shell.
+        // 開発用コマンドで配置した固定ファイルだけを検証し、外部指定のパスやシェルを受け付けない。
         val supplied = Path.of("/data/local/tmp/homepod-output-period-probe")
         if (Files.size(supplied) > 1048576) throw SecurityException("Unexpected probe size")
         val bytes = Files.readAllBytes(supplied)

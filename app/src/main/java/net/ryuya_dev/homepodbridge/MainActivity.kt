@@ -1380,21 +1380,11 @@ class MainActivity : AppCompatActivity(), BridgeState.Observer {
                 else R.string.diagnostics_unknown,
             )
         val path = BridgeState.phonePath
+        val reserve = BridgeState.activeReserveFrames
         phoneBufferTiming!!.setText(
-            if (live)
-                getString(
-                    R.string.device_buffer_dedicated_target,
-                    framesTime(
-                        (if (
-                                BridgeState.captureBackend ==
-                                    BridgeState.CaptureBackend.DEDICATED_SHORT
-                            )
-                                if (BridgeState.activePhoneTiming == null) 800
-                                else BridgeState.activePhoneTiming!!.reserveFrames
-                            else 800)
-                            .toLong(),
-                    ),
-                )
+            if (live && reserve != null)
+                getString(R.string.device_buffer_dedicated_target, framesTime(reserve.toLong()))
+            else if (live) getString(R.string.device_buffer_off)
             else if (t.halQueuedFrames >= 0) getString(R.string.device_buffer_hal_test)
             else if (path == null) getString(R.string.device_buffer_off)
             else

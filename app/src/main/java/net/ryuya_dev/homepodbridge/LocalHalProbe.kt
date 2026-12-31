@@ -1,7 +1,6 @@
 package net.ryuya_dev.homepodbridge
 
 import android.content.Context
-import net.ryuya_dev.homepodbridge.halprobe.PhoneTiming
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.channels.Channels
@@ -12,12 +11,11 @@ import kotlin.jvm.JvmOverloads
 import kotlin.jvm.JvmStatic
 import kotlin.math.max
 import kotlin.math.min
+import net.ryuya_dev.homepodbridge.halprobe.PhoneTiming
 import org.json.JSONException
 import org.json.JSONObject
 
-/*
- * Bounded self-UID, fixed-zero capture through the actual app pipe; no receiver or network sender.
- */
+/** アプリの取り込み経路で自分の UID の無音だけを検査し、受信機への送信は行わない。 */
 object LocalHalProbe {
     @JvmStatic
     @JvmOverloads
@@ -112,7 +110,7 @@ object LocalHalProbe {
                 frames * 1000000L >= elapsedUs * 44100L * 95 / 100 &&
                     frames * 1000000L <= elapsedUs * 44100L * 105 / 100
             result
-                .put("targetFillFrames", if (shortPeriod) timing.reserveFrames else target)
+                .put("targetFillFrames", owner.reserveFrames ?: JSONObject.NULL)
                 .put("shortMixerPeriod", shortPeriod)
                 .put("requestedPeriodMs", if (shortPeriod) timing.periodMs else 21)
                 .put("producerPeriodFrames", if (shortPeriod) timing.periodFrames() else 928)
